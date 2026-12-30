@@ -160,8 +160,8 @@ export default defineFacet((host) => {
 
           draft.syncedAt = syncedAt;
           draft.repos = mergeRepoList(
-            draft.repos,
-            [...repos, ...[...mergedByKey.values()].map((p) => p.repo)],
+            [],
+            [...mergedByKey.values()].map((p) => p.repo),
           );
           draft.pullRequests = sortTrackedPrs([...mergedByKey.values()]);
         }, ctx);
@@ -503,48 +503,62 @@ export default defineFacet((host) => {
           const targetRepos =
             repos !== undefined && repos.length > 0
               ? repos
-              : await client.listAccessibleRepos({ limit: 30 }, ctx);
+              : await client.listAccessibleRepos({ limit: 40 }, ctx);
           const now = Date.now();
           const tracked: GitHubTrackedPullRequest[] = [];
 
-          for (const repo of targetRepos) {
-            let prs: Awaited<ReturnType<typeof client.listRepositoryPullRequests>>;
-            try {
-              prs = await client.listRepositoryPullRequests({ repo, state: "all", limit: 15 }, ctx);
-            } catch {
-              continue;
-            }
-            for (const pr of prs) {
-              let ciState: GitHubTrackedPullRequest["ciState"] = "unknown";
-              let checks: GitHubCheckSummary[] = [];
-              if (pr.state === "open" && pr.head.sha.length > 0) {
+          const BATCH_SIZE = 6;
+          for (let i = 0; i < targetRepos.length; i += BATCH_SIZE) {
+            const batch = targetRepos.slice(i, i + BATCH_SIZE);
+            const batchResults = await Promise.all(
+              batch.map(async (repo) => {
+                let prs: Awaited<ReturnType<typeof client.listRepositoryPullRequests>>;
                 try {
-                  const res = await client.getCommitChecks({ repo, sha: pr.head.sha }, ctx);
-                  ciState = res.ciState;
-                  checks = res.checks;
+                  prs = await client.listRepositoryPullRequests(
+                    { repo, state: "all", limit: 10 },
+                    ctx,
+                  );
                 } catch {
-                  // Best-effort check lookup per PR
+                  return [];
                 }
-              }
-              tracked.push({
-                key: prKey(repo, pr.number),
-                repo,
-                number: pr.number,
-                title: pr.title.slice(0, 500),
-                state: pr.state,
-                draft: pr.draft,
-                merged: pr.merged,
-                htmlUrl: pr.htmlUrl,
-                authorLogin: pr.authorLogin,
-                headRef: pr.head.ref,
-                headSha: pr.head.sha,
-                baseRef: pr.base.ref,
-                labels: pr.labels,
-                reviewState: "pending",
-                ciState,
-                checks,
-                updatedAt: now,
-              });
+                const repoTracked: GitHubTrackedPullRequest[] = [];
+                for (const pr of prs) {
+                  let ciState: GitHubTrackedPullRequest["ciState"] = "unknown";
+                  let checks: GitHubCheckSummary[] = [];
+                  if (pr.state === "open" && pr.head.sha.length > 0) {
+                    try {
+                      const res = await client.getCommitChecks({ repo, sha: pr.head.sha }, ctx);
+                      ciState = res.ciState;
+                      checks = res.checks;
+                    } catch {
+                      // Best-effort check lookup per PR
+                    }
+                  }
+                  repoTracked.push({
+                    key: prKey(repo, pr.number),
+                    repo,
+                    number: pr.number,
+                    title: pr.title.slice(0, 500),
+                    state: pr.state,
+                    draft: pr.draft,
+                    merged: pr.merged,
+                    htmlUrl: pr.htmlUrl,
+                    authorLogin: pr.authorLogin,
+                    headRef: pr.head.ref,
+                    headSha: pr.head.sha,
+                    baseRef: pr.base.ref,
+                    labels: pr.labels,
+                    reviewState: "pending",
+                    ciState,
+                    checks,
+                    updatedAt: now,
+                  });
+                }
+                return repoTracked;
+              }),
+            );
+            for (const items of batchResults) {
+              tracked.push(...items);
             }
           }
 

@@ -324,17 +324,50 @@ export class GitHubApiClient<TContext = Ctx<PiRoamPrincipal>> {
     const capped = Math.max(1, Math.min(100, Math.trunc(limit)));
     const app = await this.#readAppCreds(ctx);
     if (app !== null) {
-      const raw = objOf(
-        await this.#requestJson("GET", `/installation/repositories?per_page=${String(capped)}`, ctx),
-      );
-      const repos = Array.isArray(raw.repositories) ? raw.repositories : [];
-      return repos
-        .map((r) => strOf(objOf(r).full_name))
-        .filter((fullName) => REPO_RE.test(fullName));
+      const all: { fullName: string; pushedAt: number; hasOpen: boolean }[] = [];
+      for (let page = 1; page <= 5; page += 1) {
+        const raw = objOf(
+          await this.#requestJson(
+            "GET",
+            `/installation/repositories?per_page=100&page=${String(page)}`,
+            ctx,
+          ),
+        );
+        const batch = Array.isArray(raw.repositories) ? raw.repositories : [];
+        for (const item of batch) {
+          const r = objOf(item);
+          const fullName = strOf(r.full_name);
+          if (!REPO_RE.test(fullName)) continue;
+          const pushedAt = Date.parse(strOf(r.pushed_at)) || Date.parse(strOf(r.updated_at)) || 0;
+          const hasOpen = intOf(r.open_issues_count) > 0;
+          all.push({ fullName, pushedAt, hasOpen });
+        }
+        if (batch.length < 100) {
+          break;
+        }
+      }
+      // Sort most recently pushed first; always include repos that currently have open issues/PRs.
+      all.sort((a, b) => b.pushedAt - a.pushedAt);
+      const selected: string[] = [];
+      const seen = new Set<string>();
+      for (const r of all) {
+        if (r.hasOpen && !seen.has(r.fullName)) {
+          seen.add(r.fullName);
+          selected.push(r.fullName);
+        }
+      }
+      for (const r of all) {
+        if (selected.length >= capped) break;
+        if (!seen.has(r.fullName)) {
+          seen.add(r.fullName);
+          selected.push(r.fullName);
+        }
+      }
+      return selected.slice(0, capped);
     }
     const raw = await this.#requestJson(
       "GET",
-      `/user/repos?sort=updated&direction=desc&per_page=${String(capped)}`,
+      `/user/repos?sort=pushed&direction=desc&per_page=${String(capped)}`,
       ctx,
     );
     const repos = Array.isArray(raw) ? raw : [];
