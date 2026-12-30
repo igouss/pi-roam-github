@@ -55,5 +55,35 @@ export default defineFacet((_host, self) => {
       verb: messages.message("cardGetDelivery"),
     }),
   });
+  toolCard(self, agentTool(GitHubWebhookSource.name, "get-pr"), {
+    describe: () => ({
+      kind: "read",
+      verb: messages.message("cardGetPr"),
+    }),
+  });
+  toolCard(self, agentTool(GitHubWebhookSource.name, "list-pr-files"), {
+    describe: () => ({
+      kind: "read",
+      verb: messages.message("cardListPrFiles"),
+    }),
+  });
+  toolCard(self, agentTool(GitHubWebhookSource.name, "list-pr-comments"), {
+    describe: () => ({
+      kind: "read",
+      verb: messages.message("cardListPrComments"),
+    }),
+  });
+  toolCard(self, agentTool(GitHubWebhookSource.name, "comment-pr"), {
+    describe: () => ({
+      kind: "tool",
+      verb: messages.message("cardCommentPr"),
+    }),
+  });
+  toolCard(self, agentTool(GitHubWebhookSource.name, "submit-pr-review"), {
+    describe: () => ({
+      kind: "tool",
+      verb: messages.message("cardSubmitPrReview"),
+    }),
+  });
   self.contribute(Translations, messages.translations);
 });

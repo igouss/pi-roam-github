@@ -1,11 +1,14 @@
 import {
   arr,
   bool,
+  editor,
   type IdOf,
   int,
+  method,
   nul,
   obj,
   oneOf,
+  opt,
   type Static,
   str,
   union,
@@ -18,12 +21,45 @@ import { GITHUB_SOURCE_SLUG, githubPlugin } from "./plugin.ts";
 
 export { GITHUB_SOURCE_SLUG };
 
-/** Typed secret token for the GitHub API PAT/App token in the host-mounted `system` namespace. */
+/** Typed secret token for the GitHub App ID in the host-mounted `system` namespace. */
+export const GitHubAppIdSecret = defineSecret({
+  namespace: "system",
+  key: "github/app-id",
+  label: "GitHub App ID",
+  description: "Numeric GitHub App ID used to mint short-lived installation tokens.",
+});
+
+/** Typed secret token for the GitHub App slug in the host-mounted `system` namespace. */
+export const GitHubAppSlugSecret = defineSecret({
+  namespace: "system",
+  key: "github/app-slug",
+  label: "GitHub App Slug",
+  description: "GitHub App slug (display identity of the bot account).",
+});
+
+/** Typed secret token for the GitHub App Installation ID in the host-mounted `system` namespace. */
+export const GitHubInstallationIdSecret = defineSecret({
+  namespace: "system",
+  key: "github/installation-id",
+  label: "GitHub App Installation ID",
+  description: "Installation ID granting repository access to the GitHub App.",
+});
+
+/** Typed secret token for the GitHub App RSA private key PEM in the host-mounted `system` namespace. */
+export const GitHubPrivateKeySecret = defineSecret({
+  namespace: "system",
+  key: "github/private-key",
+  label: "GitHub App Private Key",
+  description: "PEM private key used to sign RS256 GitHub App JWTs (server-only).",
+});
+
+/** Typed secret token for an optional fallback GitHub PAT in the host-mounted `system` namespace. */
 export const GitHubTokenSecret = defineSecret({
   namespace: "system",
   key: "github/token",
   label: "GitHub API Token",
-  description: "Personal access token or GitHub App token used by plugins calling the GitHub API.",
+  description:
+    "Optional fallback personal access token when GitHub App credentials are not configured.",
 });
 
 /** Typed secret token for the shared Bearer token authenticating forwarded GitHub webhooks. */
@@ -368,16 +404,117 @@ export const GitHubOtherEvent = defineWebhookEvent({
   }),
 });
 
+/** Valid GitHub repository full name (`owner/repo`). */
+export const GitHubRepoFullName = str({
+  min: 3,
+  max: 200,
+  pattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+});
+export type GitHubRepoFullName = Static<typeof GitHubRepoFullName>;
+
+/** Non-secret GitHub API authentication status (never exposes keys or tokens). */
+export const GitHubApiAuthStatus = obj({
+  configured: bool(),
+  mode: oneOf("app", "token", "none"),
+  appSlug: union([str(), nul()]),
+});
+export type GitHubApiAuthStatus = Static<typeof GitHubApiAuthStatus>;
+
+/** One changed file in a GitHub pull request. */
+export const GitHubPullRequestFile = obj({
+  filename: str(),
+  status: str(),
+  additions: int({ min: 0 }),
+  deletions: int({ min: 0 }),
+  changes: int({ min: 0 }),
+  patch: union([str(), nul()]),
+});
+export type GitHubPullRequestFile = Static<typeof GitHubPullRequestFile>;
+
+/** Unified PR conversation or inline review comment. */
+export const GitHubPullRequestComment = obj({
+  id: int(),
+  kind: oneOf("issue", "review"),
+  authorLogin: str(),
+  body: str(),
+  path: union([str(), nul()]),
+  line: union([int(), nul()]),
+  createdAt: str(),
+  htmlUrl: str(),
+});
+export type GitHubPullRequestComment = Static<typeof GitHubPullRequestComment>;
+
+/** Inline file/line comment attached to a submitted PR review. */
+export const GitHubReviewInlineComment = obj({
+  path: str({ min: 1, max: 500 }),
+  line: int({ min: 1 }),
+  side: opt(oneOf("LEFT", "RIGHT")),
+  body: str({ min: 1, max: 65536 }),
+});
+export type GitHubReviewInlineComment = Static<typeof GitHubReviewInlineComment>;
+
+/** Result of posting a PR conversation comment. */
+export const GitHubCreatedComment = obj({
+  id: int(),
+  htmlUrl: str(),
+  authorLogin: str(),
+});
+export type GitHubCreatedComment = Static<typeof GitHubCreatedComment>;
+
+/** Result of submitting a PR review (`COMMENT`, `APPROVE`, or `REQUEST_CHANGES`). */
+export const GitHubSubmittedReview = obj({
+  id: int(),
+  state: str(),
+  htmlUrl: str(),
+  authorLogin: str(),
+});
+export type GitHubSubmittedReview = Static<typeof GitHubSubmittedReview>;
+
 /**
  * Global singleton `WebhookSource` for GitHub, seeded in Pi.
- * Inherits all `WebhookSource` management/vault/replay members and adds strongly-typed
- * native Chord `events` for every modeled GitHub webhook event.
+ * Inherits all `WebhookSource` management/vault/replay members, adds strongly-typed
+ * native Chord `events` for modeled GitHub webhooks, and exposes server-authenticated
+ * GitHub PR read/review methods backed by `igouss.secrets` (GitHub App or fallback token).
  */
 export const GitHubWebhookSource = githubPlugin.thing("webhooks", {
   implements: WebhookSource,
   version: 1,
   seed: { name: "GitHub", input: {} },
   input: obj({}),
+  methods: {
+    apiStatus: method(obj({}), GitHubApiAuthStatus),
+    getPullRequest: method(
+      obj({ repo: GitHubRepoFullName, pullNumber: int({ min: 1 }) }),
+      GitHubPullRequest,
+    ),
+    listPullRequestFiles: method(
+      obj({ repo: GitHubRepoFullName, pullNumber: int({ min: 1 }) }),
+      arr(GitHubPullRequestFile),
+    ),
+    listPullRequestComments: method(
+      obj({ repo: GitHubRepoFullName, pullNumber: int({ min: 1 }) }),
+      arr(GitHubPullRequestComment),
+    ),
+    commentOnPullRequest: method(
+      obj({
+        repo: GitHubRepoFullName,
+        pullNumber: int({ min: 1 }),
+        body: str({ min: 1, max: 65536 }),
+      }),
+      GitHubCreatedComment,
+    ),
+    submitPullRequestReview: method(
+      obj({
+        repo: GitHubRepoFullName,
+        pullNumber: int({ min: 1 }),
+        event: oneOf("COMMENT", "APPROVE", "REQUEST_CHANGES"),
+        body: opt(str({ max: 65536 })),
+        commitId: opt(str({ max: 64 })),
+        comments: opt(arr(GitHubReviewInlineComment)),
+      }),
+      GitHubSubmittedReview,
+    ),
+  },
   events: {
     push: GitHubPushPayload,
     pullRequest: GitHubPullRequestPayload,
@@ -403,6 +540,18 @@ export const GitHubWebhookSource = githubPlugin.thing("webhooks", {
         "releaseEvent",
       ],
       atLeast: viewer,
+    },
+    githubRead: {
+      label: messages.message("tickGitHubRead"),
+      for: "all",
+      gives: ["apiStatus", "getPullRequest", "listPullRequestFiles", "listPullRequestComments"],
+      atLeast: viewer,
+    },
+    githubWrite: {
+      label: messages.message("tickGitHubWrite"),
+      for: "all",
+      gives: ["githubRead", "commentOnPullRequest", "submitPullRequestReview"],
+      atLeast: editor,
     },
   },
 });

@@ -1,0 +1,160 @@
+import assert from "node:assert/strict";
+import { createVerify, generateKeyPairSync } from "node:crypto";
+import { describe, it } from "node:test";
+import { type Context, BACKGROUND_CONTEXT as ctx } from "@earendil-works/pi-roam/v1";
+import { GitHubApiClient, type SecretLookup, signGitHubAppJwt } from "../github-api.ts";
+
+describe("GitHubApiClient & RS256 App JWT", () => {
+  it("signs verifiable RS256 GitHub App JWTs", () => {
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs1", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    });
+
+    const jwt = signGitHubAppJwt("6462006", privateKey, 1_700_000_000);
+    const parts = jwt.split(".");
+    assert.equal(parts.length, 3);
+
+    const header = JSON.parse(Buffer.from(parts[0] ?? "", "base64url").toString("utf8")) as {
+      alg: string;
+      typ: string;
+    };
+    const payload = JSON.parse(Buffer.from(parts[1] ?? "", "base64url").toString("utf8")) as {
+      iss: string;
+      iat: number;
+      exp: number;
+    };
+    assert.deepEqual(header, { alg: "RS256", typ: "JWT" });
+    assert.equal(payload.iss, "6462006");
+    assert.equal(payload.iat, 1_699_999_940);
+    assert.equal(payload.exp, 1_700_000_300);
+
+    const verifier = createVerify("RSA-SHA256");
+    verifier.update(`${parts[0] ?? ""}.${parts[1] ?? ""}`);
+    verifier.end();
+    assert.equal(verifier.verify(publicKey, Buffer.from(parts[2] ?? "", "base64url")), true);
+  });
+
+  it("mints and caches GitHub App installation tokens and calls PR read/comment/review APIs", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs1", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    });
+
+    const store = new Map<string, string>([
+      ["system:github/app-id", "6462006"],
+      ["system:github/app-slug", "pi-roam-igouss"],
+      ["system:github/installation-id", "199312118"],
+      ["system:github/private-key", privateKey],
+    ]);
+    const secrets: SecretLookup<Context> = {
+      read: (ns, key) => Promise.resolve(store.get(`${ns}:${key}`) ?? null),
+    };
+
+    const calls: { url: string; method: string; auth: string; body?: string }[] = [];
+    let tokenMintCount = 0;
+
+    const routes = new Map<string, () => Response>([
+      [
+        "/app/installations/199312118/access_tokens",
+        () => {
+          tokenMintCount += 1;
+          return new Response(
+            JSON.stringify({
+              token: "ghs_minted_install_tok",
+              expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+            }),
+            { status: 201 },
+          );
+        },
+      ],
+      [
+        "/repos/igouss/demo/pulls/7",
+        () =>
+          new Response(
+            JSON.stringify({
+              id: 700,
+              number: 7,
+              title: "Add typed secrets",
+              body: "Details",
+              state: "open",
+              draft: false,
+              merged: false,
+              html_url: "https://github.com/igouss/demo/pull/7",
+              user: { login: "igouss" },
+              head: { ref: "feat/secrets", sha: "abc123", label: "igouss:feat/secrets" },
+              base: { ref: "main", sha: "def456", label: "igouss:main" },
+              labels: [{ name: "review", color: "00ff00" }],
+            }),
+            { status: 200 },
+          ),
+      ],
+      [
+        "/repos/igouss/demo/issues/7/comments",
+        () =>
+          new Response(
+            JSON.stringify({
+              id: 901,
+              html_url: "https://github.com/igouss/demo/pull/7#issuecomment-901",
+              user: { login: "pi-roam-igouss[bot]" },
+            }),
+            { status: 201 },
+          ),
+      ],
+      [
+        "/repos/igouss/demo/pulls/7/reviews",
+        () =>
+          new Response(
+            JSON.stringify({
+              id: 902,
+              state: "APPROVED",
+              html_url: "https://github.com/igouss/demo/pull/7#pullrequestreview-902",
+              user: { login: "pi-roam-igouss[bot]" },
+            }),
+            { status: 200 },
+          ),
+      ],
+    ]);
+
+    const mockFetch: typeof fetch = (input, init) => {
+      const url = new URL(String(input));
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url: url.pathname,
+        method: init?.method ?? "GET",
+        auth: headers.get("authorization") ?? "",
+      });
+      const handler = routes.get(url.pathname);
+      return Promise.resolve(handler ? handler() : new Response("not found", { status: 404 }));
+    };
+
+    const client = new GitHubApiClient({ secrets, fetchFn: mockFetch });
+    const status = await client.authStatus(ctx);
+    assert.deepEqual(status, { configured: true, mode: "app", appSlug: "pi-roam-igouss" });
+
+    const pr = await client.getPullRequest("igouss/demo", 7, ctx);
+    assert.equal(pr.title, "Add typed secrets");
+    assert.equal(pr.head.sha, "abc123");
+
+    const comment = await client.commentOnPullRequest("igouss/demo", 7, "Looks great!", ctx);
+    assert.equal(comment.authorLogin, "pi-roam-igouss[bot]");
+
+    const review = await client.submitPullRequestReview(
+      {
+        repo: "igouss/demo",
+        pullNumber: 7,
+        event: "APPROVE",
+        body: "LGTM",
+        comments: [{ path: "src/app.ts", line: 12, body: "Nice cleanup" }],
+      },
+      ctx,
+    );
+    assert.equal(review.state, "APPROVED");
+    assert.equal(review.authorLogin, "pi-roam-igouss[bot]");
+    // Cached token was reused across all 3 API calls (only 1 mint call!)
+    assert.equal(tokenMintCount, 1);
+    assert.ok(calls.slice(1).every((c) => c.auth === "Bearer ghs_minted_install_tok"));
+  });
+});

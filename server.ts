@@ -7,7 +7,7 @@ import {
   invalid,
   type TableItem,
 } from "@earendil-works/pi-roam/v1";
-import { thingServer } from "@earendil-works/pi-roam/v1/server";
+import { ThingKinds, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { createPolicyValue, requireOwner } from "@igouss/pi-roam-kit/server/config";
 import type { RegisteredSubscriberInfo } from "igouss-webhooks/contract";
 import {
@@ -35,6 +35,7 @@ import {
   GitHubWorkflowRunEvent,
   GitHubWorkflowRunPayload,
 } from "./contract.ts";
+import { createStoreSecretLookup, GitHubApiClient, SecretStoreThing } from "./github-api.ts";
 import { messages } from "./messages.ts";
 import { GitHubEventBus } from "./own.server.ts";
 import { parseGitHubWebhook, verifyGitHubHmac } from "./parse.ts";
@@ -181,8 +182,12 @@ export default defineFacet((host) => {
       const runtime = self.get(WebhookSourceRuntime, { source: GITHUB_SOURCE_SLUG });
       const bus = self.get(GitHubEventBus, {});
       const subsReg = self.registry(WebhookSubscribers);
+      const kindsReg = self.registry(ThingKinds);
       const subscribers = self.derive([subsReg], ([table]) => subscribersForGitHub(table));
       const person = caller.kind === "person" ? caller.person : undefined;
+      const apiClient = new GitHubApiClient({
+        secrets: createStoreSecretLookup(() => kindsReg.value.has(SecretStoreThing.name)),
+      });
 
       return {
         settings: () => runtime.settings,
@@ -213,6 +218,16 @@ export default defineFacet((host) => {
           return detail;
         },
         replay: async ({ id }, ctx) => runtime.replay({ id }, ctx),
+        apiStatus: (_args, ctx) => apiClient.authStatus(ctx),
+        getPullRequest: ({ repo, pullNumber }, ctx) =>
+          apiClient.getPullRequest(repo, pullNumber, ctx),
+        listPullRequestFiles: ({ repo, pullNumber }, ctx) =>
+          apiClient.listPullRequestFiles(repo, pullNumber, ctx),
+        listPullRequestComments: ({ repo, pullNumber }, ctx) =>
+          apiClient.listPullRequestComments(repo, pullNumber, ctx),
+        commentOnPullRequest: ({ repo, pullNumber, body }, ctx) =>
+          apiClient.commentOnPullRequest(repo, pullNumber, body, ctx),
+        submitPullRequestReview: (args, ctx) => apiClient.submitPullRequestReview(args, ctx),
       };
     },
     policy: {

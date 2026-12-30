@@ -21,6 +21,7 @@ path = "."
 language = "typescript"
 role = "entry"
 files = [
+  "github-api.ts",
   "own.server.ts",
   "parse.ts",
   "server.ts",
