@@ -16,7 +16,9 @@ import { Http, OneThing } from "@earendil-works/pi-roam/v1/server";
 import {
   kindServer,
   owner as machineOwner,
+  person,
   pluginFacet,
+  refused,
   testServer,
   thingsStore,
 } from "@earendil-works/pi-roam/v1/testing";
@@ -327,6 +329,106 @@ describe("GitHub typed events integration with igouss.webhooks", () => {
         assert.equal(body.ok, true);
         assert.equal(body.source, "github");
         assert.equal(body.eventId, GitHubIssuesEvent.id);
+      } finally {
+        await realServer.close(ctx);
+        await stagedGitHub.cleanup();
+        await stagedWebhooks.cleanup();
+      }
+    });
+  });
+
+  it("allows owner to configure signing secret and refuses configure from a non-owner Admin", async () => {
+    await withKitEnv(CLEARED_ENV, async () => {
+      const stagedWebhooks = await stageWebhooks("pi-roam-webhooks-rbac-");
+      const stagedGitHub = await stagePlugin({
+        root: PLUGIN_ROOT,
+        prefix: "pi-roam-github-rbac-",
+      });
+      const realServer = await testServer({ plugins: [stagedWebhooks.dir, stagedGitHub.dir] }, ctx);
+      try {
+        const store = await thingsStore(realServer.host, ctx);
+        const vaultOne = await realServer.host.get(OneThing, { kind: FileVaultKind.name }, ctx);
+        await until(vaultOne.thing, (id) => id.length > 0, ctx);
+        const ghOne = await realServer.host.get(OneThing, { kind: GitHubWebhookSource.name }, ctx);
+        const ghId = await until(ghOne.thing, (id) => id.length > 0, ctx);
+        const ownerPrincipal = await machineOwner(realServer, ctx);
+        const adminPrincipal = await person(
+          realServer,
+          { name: "Non-owner Admin", in: [store.pi], role: "admin" },
+          ctx,
+        );
+
+        await realServer.host.root(
+          async (ownerCtx) => {
+            const rawSource = await ownerCtx.get(GitHubWebhookSource.contract, {
+              workspace: store.pi,
+              thing: ghId,
+            });
+            const source = withTicks(rawSource, "manage");
+            assert.ok(source !== undefined, "owner must have manage tick");
+            const initial = await until(
+              source.settings,
+              (s) => s.ingestPath === ingestPathFor(GITHUB_SOURCE_SLUG),
+              ownerCtx,
+            );
+            assert.equal(initial.hasBearerToken, false);
+            assert.equal(initial.hasSigningSecret, false);
+
+            await source.configure(
+              {
+                settings: {
+                  enabled: true,
+                  maxDeliveries: 50,
+                  signingSecret: { kind: "set", value: "gh-webhook-secret" },
+                },
+              },
+              ownerCtx,
+            );
+            await until(source.settings, (s) => s.hasSigningSecret, ownerCtx);
+          },
+          ctx,
+          { principal: ownerPrincipal },
+        );
+
+        await realServer.host.root(
+          async (adminCtx) => {
+            const rawSource = await adminCtx.get(GitHubWebhookSource.contract, {
+              workspace: store.pi,
+              thing: ghId,
+            });
+            const readable = withTicks(rawSource, "read");
+            assert.ok(readable !== undefined, "non-owner Admin must have read tick");
+            const settings = await until(
+              readable.settings,
+              (s) => s.ingestPath === ingestPathFor(GITHUB_SOURCE_SLUG),
+              adminCtx,
+            );
+            assert.equal(settings.hasSigningSecret, true);
+            const subscribers = await until(
+              readable.subscribers,
+              (list) => Array.isArray(list),
+              adminCtx,
+            );
+            assert.equal(subscribers.length, 0);
+            const adminManage = withTicks(rawSource, "manage");
+            assert.ok(adminManage !== undefined);
+            await refused(
+              adminManage.configure(
+                {
+                  settings: {
+                    enabled: true,
+                    maxDeliveries: 50,
+                    signingSecret: { kind: "set", value: "unauthorized-secret" },
+                  },
+                },
+                adminCtx,
+              ),
+              "forbidden",
+            );
+          },
+          ctx,
+          { principal: adminPrincipal },
+        );
       } finally {
         await realServer.close(ctx);
         await stagedGitHub.cleanup();
