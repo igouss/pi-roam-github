@@ -1,4 +1,10 @@
-import { agentTool, defineFacet, Translations } from "@earendil-works/pi-roam/v1";
+import {
+  agentTool,
+  type ComposeContext,
+  defineFacet,
+  type RegistryTable,
+  Translations,
+} from "@earendil-works/pi-roam/v1";
 import { CloudSyncIcon, type ThingSettingsProps, thingPage } from "@earendil-works/pi-roam/v1/web";
 import { CodingRailSections } from "@earendil-works/pi-roam/v1/web/coding";
 import { thingMention } from "@earendil-works/pi-roam/v1/web/mentions";
@@ -8,9 +14,35 @@ import {
   WebhookSourceSettingsView,
 } from "igouss-webhooks/contract.web";
 import { GitHubPullRequestsView, GitHubWebhookSource } from "./contract.ts";
+import { type GitHubPrAction, GitHubPrActions } from "./contract.web.tsx";
 import { messages } from "./messages.ts";
 import { GitHubPullRequestsScreen } from "./pr-board-view.tsx";
 import { PULL_REQUESTS_SECTION } from "./pr-rail-section.tsx";
+
+function composePrActions(
+  table: RegistryTable<readonly GitHubPrAction[]>,
+  { report }: ComposeContext,
+): readonly GitHubPrAction[] {
+  const seen = new Map<string, string>();
+  const out: { action: GitHubPrAction; order: number; index: number }[] = [];
+  let index = 0;
+  for (const { value, plugin } of table) {
+    for (const action of value) {
+      const prev = seen.get(action.id);
+      if (prev !== undefined) {
+        report({
+          message: `GitHub PR action "${action.id}" is contributed twice`,
+          plugins: [prev, plugin],
+        });
+        continue;
+      }
+      seen.set(action.id, plugin);
+      out.push({ action, order: action.order ?? 50, index: index++ });
+    }
+  }
+  out.sort((a, b) => a.order - b.order || a.index - b.index);
+  return out.map((e) => e.action);
+}
 
 function GitHubSourceSettings({
   held,
@@ -28,7 +60,8 @@ function GitHubSourceSettings({
   );
 }
 
-export default defineFacet((_host, self) => {
+export default defineFacet((host, self) => {
+  host.serve(GitHubPrActions, { compose: composePrActions });
   thingPage(self, GitHubWebhookSource, {
     title: messages.message("webhooksTitle"),
     icon: CloudSyncIcon,

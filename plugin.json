@@ -1,7 +1,7 @@
 {
   "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
   "name": "igouss.github",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "title": "GitHub",
   "description": "Strongly-typed GitHub webhook source and event streams for Pi Roam, built on igouss.webhooks.",
   "requires": ["igouss.webhooks"]

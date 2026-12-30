@@ -12,6 +12,7 @@ import {
   useMessages,
   useNarrowViewport,
   usePageSlot,
+  useRegistry,
 } from "@earendil-works/pi-roam/v1/web";
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
@@ -21,6 +22,7 @@ import type {
   GitHubTrackedPullRequest,
   GitHubWebhookSource,
 } from "./contract.ts";
+import { GitHubPrActions } from "./contract.web.tsx";
 import { messages } from "./messages.ts";
 import { SelectedPrKey } from "./pr-selection-slot.ts";
 
@@ -93,6 +95,7 @@ function relativeTime(ms: number): string {
 }
 
 export function GitHubPullRequestsScreen({
+  workspace,
   held,
 }: ThingViewProps<typeof GitHubWebhookSource, ["pullRequests"]>) {
   const { pullRequests: board } = held.data;
@@ -102,6 +105,7 @@ export function GitHubPullRequestsScreen({
   const { t } = useMessages(messages);
   const narrow = useNarrowViewport();
   const [selectedKey, setSelectedKey] = usePageSlot(SelectedPrKey);
+  const prActions = useRegistry(GitHubPrActions) ?? [];
 
   const [stateFilter, setStateFilter] = useState<StateFilter>("open");
   const [repoFilter, setRepoFilter] = useState<string>("all");
@@ -341,7 +345,18 @@ export function GitHubPullRequestsScreen({
                     <code>{selectedPr.headSha.slice(0, 8)}</code>)
                   </span>
                 </Stack>
-                <div style={{ display: "flex", gap: "8px", flexShrink: 0 }}>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end" }}>
+                  {prActions.map((action) => {
+                    const ActionComponent = action.component;
+                    return (
+                      <ActionComponent
+                        key={action.id}
+                        onRefreshPr={() => loadPrDetails(selectedPr)}
+                        pr={selectedPr}
+                        workspace={workspace}
+                      />
+                    );
+                  })}
                   {readCap !== undefined && (
                     <Button
                       hierarchy="secondary"
