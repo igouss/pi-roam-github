@@ -1,6 +1,6 @@
 // Main Pull Requests dashboard view on `GitHubWebhookSource`, shown inside the Coding app.
 
-import { Button, SegmentedControl, Stack, Text } from "@earendil-works/elanor-react";
+import { Button, EmptyState, SegmentedControl, Stack, Text } from "@earendil-works/elanor-react";
 import {
   CallSplitIcon,
   CheckIcon,
@@ -14,6 +14,7 @@ import {
   usePageSlot,
   useRegistry,
 } from "@earendil-works/pi-roam/v1/web";
+import { WorkingMark } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   GitHubCheckSummary,
@@ -83,15 +84,7 @@ export function GitHubPullRequestsScreen({
   const [stateFilter, setStateFilter] = useState<StateFilter>("open");
   const [repoFilter, setRepoFilter] = useState<string>("all");
   const [detail, setDetail] = useState<LoadedPrDetail | null>(null);
-  const autoSyncedRef = useRef(false);
   const detailSeqRef = useRef(0);
-
-  // Trigger an initial sync once if the board has never been synced yet.
-  useEffect(() => {
-    if (autoSyncedRef.current || board.syncedAt !== null || readCap === undefined) return;
-    autoSyncedRef.current = true;
-    void syncAction.run((ctx) => readCap.syncPullRequests({}, ctx));
-  }, [board.syncedAt, readCap, syncAction]);
 
   const repos = useMemo(() => {
     const set = new Set<string>(board.repos);
@@ -270,9 +263,27 @@ export function GitHubPullRequestsScreen({
       </div>
 
       {filteredPrs.length === 0 ? (
-        <div className={styles.emptyBox} data-github-pr-empty="">
-          <Text>{t("noPrs")}</Text>
-        </div>
+        <EmptyState.Root data-github-pr-empty="">
+          <EmptyState.Body>
+            <EmptyState.Copy>
+              <EmptyState.Description>{t("noPrs")}</EmptyState.Description>
+            </EmptyState.Copy>
+            {readCap !== undefined && board.syncedAt === null && (
+              <EmptyState.Actions>
+                <Button
+                  pending={syncAction.pending}
+                  onClick={() =>
+                    void syncAction.run((ctx) =>
+                      readCap.syncPullRequests(repoFilter === "all" ? {} : { repos: [repoFilter] }, ctx),
+                    )
+                  }
+                >
+                  <CloudSyncIcon /> {syncAction.pending ? t("syncingButton") : t("syncButton")}
+                </Button>
+              </EmptyState.Actions>
+            )}
+          </EmptyState.Body>
+        </EmptyState.Root>
       ) : (
         <div className={narrow ? `${styles.grid} ${styles.gridNarrow}` : styles.grid}>
           <Stack gap="xSmall" data-github-pr-list="">
@@ -310,13 +321,17 @@ export function GitHubPullRequestsScreen({
           </Stack>
 
           {selectedPr === null ? (
-            <div className={styles.emptyBox}>
-              <Text>{t("selectPrHint")}</Text>
-            </div>
+            <EmptyState.Root>
+              <EmptyState.Body>
+                <EmptyState.Copy>
+                  <EmptyState.Description>{t("selectPrHint")}</EmptyState.Description>
+                </EmptyState.Copy>
+              </EmptyState.Body>
+            </EmptyState.Root>
           ) : (
-            <div className={styles.detailPane} data-github-pr-detail={selectedPr.key} data-selectable="">
+            <div className={styles.detailPane} data-github-pr-detail={selectedPr.key}>
               <div className={styles.detailHeader}>
-                <Stack gap="xSmall">
+                <Stack gap="xSmall" data-selectable="">
                   <span className={styles.mutedText}>
                     {selectedPr.repo}#{selectedPr.number} · @{selectedPr.authorLogin}
                   </span>
@@ -362,7 +377,7 @@ export function GitHubPullRequestsScreen({
 
               <ErrorLine text={detailAction.error} />
 
-              <section className={styles.section}>
+              <section className={styles.section} data-selectable="">
                 <div className={styles.sectionTitle}>{t("checksHeading")}</div>
                 {shownChecks.length === 0 ? (
                   <span className={styles.mutedText}>{t("noChecks")}</span>
@@ -404,12 +419,15 @@ export function GitHubPullRequestsScreen({
                 )}
               </section>
 
-              <section className={styles.section}>
+              <section className={styles.section} data-selectable="">
                 <div className={styles.sectionTitle}>
                   {t("filesHeading")} {activeDetail !== null ? `(${activeDetail.files.length})` : ""}
                 </div>
                 {activeDetail === null ? (
-                  <span className={styles.mutedText}>{t("loadingFiles")}</span>
+                  <Stack direction="row" align="center" gap="xSmall">
+                    <WorkingMark working />
+                    <span className={styles.mutedText}>{t("loadingFiles")}</span>
+                  </Stack>
                 ) : (
                   <Stack gap="xSmall">
                     {activeDetail.files.map((file) => (
@@ -423,12 +441,15 @@ export function GitHubPullRequestsScreen({
                 )}
               </section>
 
-              <section className={styles.section}>
+              <section className={styles.section} data-selectable="">
                 <div className={styles.sectionTitle}>
                   {t("commentsHeading")} {activeDetail !== null ? `(${activeDetail.comments.length})` : ""}
                 </div>
                 {activeDetail === null ? (
-                  <span className={styles.mutedText}>{t("loadingComments")}</span>
+                  <Stack direction="row" align="center" gap="xSmall">
+                    <WorkingMark working />
+                    <span className={styles.mutedText}>{t("loadingComments")}</span>
+                  </Stack>
                 ) : activeDetail.comments.length === 0 ? (
                   <span className={styles.mutedText}>{t("noComments")}</span>
                 ) : (

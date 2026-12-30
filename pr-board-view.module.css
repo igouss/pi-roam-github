@@ -54,13 +54,6 @@
   color: var(--semantic-color-text-secondary);
 }
 
-.emptyBox {
-  padding: var(--semantic-dimension-space-padding-large);
-  border-radius: var(--semantic-dimension-radius-medium);
-  border: 1px dashed var(--semantic-color-border-subtle);
-  text-align: center;
-}
-
 .prCard {
   display: flex;
   flex-direction: column;

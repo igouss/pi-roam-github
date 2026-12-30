@@ -4,5 +4,6 @@
   "version": "0.6.1",
   "title": "GitHub",
   "description": "Strongly-typed GitHub webhook source and event streams for Pi Roam, built on igouss.webhooks.",
+  "icon": "published_with_changes",
   "requires": ["igouss.webhooks"]
 }
