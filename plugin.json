@@ -3,5 +3,6 @@
   "name": "igouss.github",
   "version": "0.1.0",
   "title": "GitHub",
-  "description": "Strongly-typed GitHub webhook source and event streams for Pi Roam, built on igouss.webhooks."
+  "description": "Strongly-typed GitHub webhook source and event streams for Pi Roam, built on igouss.webhooks.",
+  "requires": ["igouss.webhooks"]
 }

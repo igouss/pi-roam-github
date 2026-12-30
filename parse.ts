@@ -1,5 +1,9 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { type ParseWebhookResult, parsedWebhookEvent } from "igouss-webhooks/contract.server";
+import { createHash } from "node:crypto";
+import {
+  type ParseWebhookResult,
+  parsedWebhookEvent,
+  verifyHmacSha256,
+} from "igouss-webhooks/contract.server";
 import {
   type GitHubBranchRef,
   GitHubCheckRunEvent,
@@ -187,18 +191,12 @@ export function verifyGitHubHmac(params: {
   readonly headers: Headers;
   readonly secret: string;
 }): boolean {
-  const header = params.headers.get("x-hub-signature-256");
-  if (header === null || params.secret.length === 0 || !header.startsWith("sha256=")) {
-    return false;
-  }
-  const providedHex = header.slice("sha256=".length).trim().toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(providedHex)) {
-    return false;
-  }
-  const expectedHex = createHmac("sha256", params.secret).update(params.rawBody).digest("hex");
-  const a = Buffer.from(expectedHex, "utf8");
-  const b = Buffer.from(providedHex, "utf8");
-  return a.length === b.length && timingSafeEqual(a, b);
+  return verifyHmacSha256(
+    params.rawBody,
+    params.headers.get("x-hub-signature-256"),
+    params.secret,
+    "sha256=",
+  );
 }
 
 function parsePush(

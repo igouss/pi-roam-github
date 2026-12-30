@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -47,8 +45,7 @@ import { GITHUB_SOURCE_SLUG, githubPlugin } from "../plugin.ts";
 import githubServer from "../server.ts";
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const HOST_NODE_MODULES = resolve(PLUGIN_ROOT, "node_modules");
-const WEBHOOKS_ROOT = resolve(HOST_NODE_MODULES, "igouss-webhooks");
+const WEBHOOKS_ROOT = resolve(PLUGIN_ROOT, "node_modules", "igouss-webhooks");
 
 const CLEARED_ENV = {
   PI_ROAM_WEBHOOKS_GITHUB_ENABLED: "",
@@ -79,17 +76,12 @@ function signGitHub(secret: string, body: string): string {
   return `sha256=${createHmac("sha256", secret).update(body, "utf8").digest("hex")}`;
 }
 
-/** Stages an installed dependency plugin with its runtime dep copied inside its own `node_modules`. */
-async function stageDepPlugin(depRoot: string, prefix: string) {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  await cp(depRoot, dir, { recursive: true, filter: (src) => !src.endsWith("/node_modules") });
-  const kitDst = join(dir, "node_modules/@igouss/pi-roam-kit");
-  await mkdir(dirname(kitDst), { recursive: true });
-  await cp(join(HOST_NODE_MODULES, "@igouss/pi-roam-kit"), kitDst, { recursive: true });
-  return {
-    dir,
-    cleanup: () => rm(dir, { recursive: true, force: true }),
-  };
+function stageWebhooks(prefix: string) {
+  return stagePlugin({
+    root: WEBHOOKS_ROOT,
+    hoistRoot: PLUGIN_ROOT,
+    prefix,
+  });
 }
 
 describe("GitHub typed events integration with igouss.webhooks", () => {
@@ -130,7 +122,7 @@ describe("GitHub typed events integration with igouss.webhooks", () => {
           });
         });
 
-        const stagedWebhooks = await stageDepPlugin(WEBHOOKS_ROOT, "pi-roam-webhooks-facet-");
+        const stagedWebhooks = await stageWebhooks("pi-roam-webhooks-facet-");
         const webhooksFacet = await pluginFacet(stagedWebhooks.dir, "server", ctx);
         const server = await kindServer(
           { name: githubPlugin.name, root: PLUGIN_ROOT, server: githubServer },
@@ -266,7 +258,7 @@ describe("GitHub typed events integration with igouss.webhooks", () => {
 
   it("runs both igouss.webhooks and igouss.github together over live HTTP on testServer", async () => {
     await withKitEnv(CLEARED_ENV, async () => {
-      const stagedWebhooks = await stageDepPlugin(WEBHOOKS_ROOT, "pi-roam-webhooks-");
+      const stagedWebhooks = await stageWebhooks("pi-roam-webhooks-");
       const stagedGitHub = await stagePlugin({
         root: PLUGIN_ROOT,
         prefix: "pi-roam-github-",

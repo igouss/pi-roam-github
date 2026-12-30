@@ -1,0 +1,29 @@
+# Tier-0 architecture boundaries for igouss/pi-roam-github
+tier = 0
+
+[[unit]]
+name = "pi-roam-github-kit"
+path = "."
+language = "typescript"
+role = "kit"
+files = ["plugin.ts"]
+
+[[unit]]
+name = "pi-roam-github-api"
+path = "."
+language = "typescript"
+role = "api"
+files = ["messages.ts", "contract.ts"]
+
+[[unit]]
+name = "pi-roam-github-shell"
+path = "."
+language = "typescript"
+role = "entry"
+files = [
+  "own.server.ts",
+  "parse.ts",
+  "server.ts",
+  "web.tsx",
+  "worker.ts",
+]
