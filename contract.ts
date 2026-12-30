@@ -11,11 +11,36 @@ import {
   union,
   viewer,
 } from "@earendil-works/pi-roam/v1";
+import { defineSecret } from "igouss-secrets/contract";
 import { defineWebhookEvent, WebhookSource } from "igouss-webhooks/contract";
 import { messages } from "./messages.ts";
 import { GITHUB_SOURCE_SLUG, githubPlugin } from "./plugin.ts";
 
 export { GITHUB_SOURCE_SLUG };
+
+/** Typed secret token for the GitHub API PAT/App token in the host-mounted `system` namespace. */
+export const GitHubTokenSecret = defineSecret({
+  namespace: "system",
+  key: "github/token",
+  label: "GitHub API Token",
+  description: "Personal access token or GitHub App token used by plugins calling the GitHub API.",
+});
+
+/** Typed secret token for the shared Bearer token authenticating forwarded GitHub webhooks. */
+export const GitHubWebhookBearerTokenSecret = defineSecret({
+  namespace: "system",
+  key: "webhooks/github-token",
+  label: "GitHub Webhook Bearer Token",
+  description: "Shared bearer token authenticating forwarded GitHub webhooks.",
+});
+
+/** Typed secret token for an optional HMAC-SHA256 secret verifying direct GitHub webhooks. */
+export const GitHubWebhookSigningSecret = defineSecret({
+  namespace: "system",
+  key: "webhooks/github-secret",
+  label: "GitHub Webhook Signing Secret",
+  description: "Optional HMAC-SHA256 signing secret for direct GitHub webhooks.",
+});
 
 /** Normalized GitHub user / actor summary. */
 export const GitHubUser = obj({

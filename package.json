@@ -1,6 +1,6 @@
 {
   "name": "igouss-github",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Strongly-typed GitHub webhook source and event streams for Pi Roam, built on igouss.webhooks.",
   "license": "MIT",
   "type": "module",
@@ -29,7 +29,8 @@
   },
   "dependencies": {
     "@igouss/pi-roam-kit": "github:igouss/pi-roam-kit#v0.1.4",
-    "igouss-webhooks": "github:igouss/pi-roam-webhooks#v0.2.1"
+    "igouss-secrets": "github:igouss/pi-roam-secrets#v0.1.1",
+    "igouss-webhooks": "github:igouss/pi-roam-webhooks#v0.3.0"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.12",
