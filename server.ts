@@ -16,6 +16,7 @@ import {
   WebhookSubscribers,
   type WebhookSubscription,
 } from "igouss-webhooks/contract.server";
+import { GitHubClient } from "./contract.server.ts";
 import {
   GitHubCheckRunEvent,
   GitHubCheckRunPayload,
@@ -177,17 +178,37 @@ export default defineFacet((host) => {
     ]);
   });
 
+  host.serve(GitHubClient, (_params, self) => {
+    const kindsReg = self.registry(ThingKinds);
+    const apiClient = new GitHubApiClient({
+      secrets: createStoreSecretLookup(() => kindsReg.value.has(SecretStoreThing.name)),
+    });
+
+    return {
+      authStatus: (_args, ctx) => apiClient.authStatus(ctx),
+      getFileContent: ({ repo, ref, path }, ctx) => apiClient.getFileContent(repo, ref, path, ctx),
+      getPullRequest: ({ repo, pullNumber }, ctx) => apiClient.getPullRequest(repo, pullNumber, ctx),
+      getPullRequestDiff: ({ repo, pullNumber, maxChars }, ctx) =>
+        apiClient.getPullRequestDiff(repo, pullNumber, ctx, maxChars),
+      listPullRequestFiles: ({ repo, pullNumber }, ctx) =>
+        apiClient.listPullRequestFiles(repo, pullNumber, ctx),
+      listPullRequestComments: ({ repo, pullNumber }, ctx) =>
+        apiClient.listPullRequestComments(repo, pullNumber, ctx),
+      commentOnPullRequest: ({ repo, pullNumber, body }, ctx) =>
+        apiClient.commentOnPullRequest(repo, pullNumber, body, ctx),
+      submitPullRequestReview: (args, ctx) => apiClient.submitPullRequestReview(args, ctx),
+      setCommitStatus: (args, ctx) => apiClient.setCommitStatus(args, ctx),
+    };
+  });
+
   thingServer(host, GitHubWebhookSource, {
     implement: ({ thing, caller, self }) => {
       const runtime = self.get(WebhookSourceRuntime, { source: GITHUB_SOURCE_SLUG });
       const bus = self.get(GitHubEventBus, {});
+      const client = self.get(GitHubClient, {});
       const subsReg = self.registry(WebhookSubscribers);
-      const kindsReg = self.registry(ThingKinds);
       const subscribers = self.derive([subsReg], ([table]) => subscribersForGitHub(table));
       const person = caller.kind === "person" ? caller.person : undefined;
-      const apiClient = new GitHubApiClient({
-        secrets: createStoreSecretLookup(() => kindsReg.value.has(SecretStoreThing.name)),
-      });
 
       return {
         settings: () => runtime.settings,
@@ -218,16 +239,12 @@ export default defineFacet((host) => {
           return detail;
         },
         replay: async ({ id }, ctx) => runtime.replay({ id }, ctx),
-        apiStatus: (_args, ctx) => apiClient.authStatus(ctx),
-        getPullRequest: ({ repo, pullNumber }, ctx) =>
-          apiClient.getPullRequest(repo, pullNumber, ctx),
-        listPullRequestFiles: ({ repo, pullNumber }, ctx) =>
-          apiClient.listPullRequestFiles(repo, pullNumber, ctx),
-        listPullRequestComments: ({ repo, pullNumber }, ctx) =>
-          apiClient.listPullRequestComments(repo, pullNumber, ctx),
-        commentOnPullRequest: ({ repo, pullNumber, body }, ctx) =>
-          apiClient.commentOnPullRequest(repo, pullNumber, body, ctx),
-        submitPullRequestReview: (args, ctx) => apiClient.submitPullRequestReview(args, ctx),
+        apiStatus: (args, ctx) => client.authStatus(args, ctx),
+        getPullRequest: (args, ctx) => client.getPullRequest(args, ctx),
+        listPullRequestFiles: (args, ctx) => client.listPullRequestFiles(args, ctx),
+        listPullRequestComments: (args, ctx) => client.listPullRequestComments(args, ctx),
+        commentOnPullRequest: (args, ctx) => client.commentOnPullRequest(args, ctx),
+        submitPullRequestReview: (args, ctx) => client.submitPullRequestReview(args, ctx),
       };
     },
     policy: {

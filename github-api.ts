@@ -6,11 +6,15 @@ import {
   type GitHubApiAuthStatus,
   GitHubAppIdSecret,
   GitHubAppSlugSecret,
+  type GitHubCommitStatusResult,
+  type GitHubCommitStatusState,
   type GitHubCreatedComment,
+  type GitHubFileContent,
   GitHubInstallationIdSecret,
   GitHubPrivateKeySecret,
   type GitHubPullRequest,
   type GitHubPullRequestComment,
+  type GitHubPullRequestDiff,
   type GitHubPullRequestFile,
   type GitHubReviewInlineComment,
   type GitHubSubmittedReview,
@@ -61,6 +65,15 @@ function assertValidRepo(repo: string): [string, string] {
   }
   const [owner, name] = repo.split("/");
   return [owner ?? "", name ?? ""];
+}
+
+function encodeRepoPath(path: string): string {
+  return path
+    .replace(/^\/+/, "")
+    .split("/")
+    .filter((segment) => segment.length > 0)
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
 }
 
 function strOf(value: unknown, fallback = ""): string {
@@ -226,7 +239,7 @@ export class GitHubApiClient<TContext = Ctx<PiRoamPrincipal>> {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${jwt}`,
         "x-github-api-version": "2022-11-28",
-        "user-agent": "igouss-github-pi-roam/0.3.0",
+        "user-agent": "igouss-github-pi-roam/0.4.0",
       },
     });
     if (!resp.ok) {
@@ -265,27 +278,36 @@ export class GitHubApiClient<TContext = Ctx<PiRoamPrincipal>> {
     );
   }
 
+  async #fetchRaw(
+    method: "GET" | "POST",
+    path: string,
+    ctx: TContext,
+    options: { readonly accept?: string; readonly body?: Record<string, unknown> } = {},
+  ): Promise<Response> {
+    const token = await this.#resolveBearerToken(ctx);
+    const headers: Record<string, string> = {
+      accept: options.accept ?? "application/vnd.github+json",
+      authorization: `Bearer ${token}`,
+      "x-github-api-version": "2022-11-28",
+      "user-agent": "igouss-github-pi-roam/0.4.0",
+    };
+    if (options.body !== undefined) {
+      headers["content-type"] = "application/json";
+    }
+    return this.#fetch(`${this.#apiBase}${path}`, {
+      method,
+      headers,
+      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+    });
+  }
+
   async #requestJson(
     method: "GET" | "POST",
     path: string,
     ctx: TContext,
     body?: Record<string, unknown>,
   ): Promise<unknown> {
-    const token = await this.#resolveBearerToken(ctx);
-    const headers: Record<string, string> = {
-      accept: "application/vnd.github+json",
-      authorization: `Bearer ${token}`,
-      "x-github-api-version": "2022-11-28",
-      "user-agent": "igouss-github-pi-roam/0.3.0",
-    };
-    if (body !== undefined) {
-      headers["content-type"] = "application/json";
-    }
-    const resp = await this.#fetch(`${this.#apiBase}${path}`, {
-      method,
-      headers,
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+    const resp = await this.#fetchRaw(method, path, ctx, body === undefined ? {} : { body });
     if (!resp.ok) {
       const detail = await resp.text().catch(() => "");
       throw new PluginError(
@@ -294,6 +316,115 @@ export class GitHubApiClient<TContext = Ctx<PiRoamPrincipal>> {
       );
     }
     return resp.json();
+  }
+
+  async getFileContent(
+    repo: string,
+    ref: string,
+    path: string,
+    ctx: TContext,
+  ): Promise<GitHubFileContent | null> {
+    const [owner, name] = assertValidRepo(repo);
+    const encodedPath = encodeRepoPath(path);
+    const apiPath = `/repos/${owner}/${name}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`;
+    const resp = await this.#fetchRaw("GET", apiPath, ctx);
+    if (resp.status === 404) {
+      return null;
+    }
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => "");
+      throw new PluginError(
+        githubPlugin.id("github-api-error"),
+        `GitHub API GET ${apiPath} failed (HTTP ${String(resp.status)}): ${detail.slice(0, 400)}`,
+      );
+    }
+    const raw = objOf((await resp.json()) as unknown);
+    if (raw.type !== "file" || typeof raw.content !== "string") {
+      return null;
+    }
+    const content =
+      raw.encoding === "base64"
+        ? Buffer.from(raw.content.replace(/\n/g, ""), "base64").toString("utf8")
+        : raw.content;
+    return {
+      path: strOf(raw.path, path),
+      sha: strOf(raw.sha),
+      content,
+    };
+  }
+
+  async getPullRequestDiff(
+    repo: string,
+    pullNumber: number,
+    ctx: TContext,
+    maxChars = 120_000,
+  ): Promise<GitHubPullRequestDiff> {
+    const [owner, name] = assertValidRepo(repo);
+    const apiPath = `/repos/${owner}/${name}/pulls/${String(pullNumber)}`;
+    const resp = await this.#fetchRaw("GET", apiPath, ctx, {
+      accept: "application/vnd.github.v3.diff",
+    });
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => "");
+      throw new PluginError(
+        githubPlugin.id("github-api-error"),
+        `GitHub API GET ${apiPath} (diff) failed (HTTP ${String(resp.status)}): ${detail.slice(0, 400)}`,
+      );
+    }
+    const raw = await resp.text();
+    if (raw.length <= maxChars) {
+      return { diff: raw, truncated: false };
+    }
+    const notice = `\n\n... [diff truncated at ${String(maxChars)} of ${String(raw.length)} characters] ...\n`;
+    return {
+      diff: raw.slice(0, Math.max(0, maxChars - notice.length)) + notice,
+      truncated: true,
+    };
+  }
+
+  async setCommitStatus(
+    input: {
+      readonly repo: string;
+      readonly sha: string;
+      readonly state: GitHubCommitStatusState;
+      readonly context: string;
+      readonly description: string;
+      readonly targetUrl?: string;
+    },
+    ctx: TContext,
+  ): Promise<GitHubCommitStatusResult> {
+    const [owner, name] = assertValidRepo(input.repo);
+    const payload: Record<string, unknown> = {
+      state: input.state,
+      context: input.context.slice(0, 128),
+      description: input.description.slice(0, 140),
+    };
+    if (input.targetUrl !== undefined && input.targetUrl.length > 0) {
+      payload.target_url = input.targetUrl;
+    }
+    const raw = objOf(
+      await this.#requestJson(
+        "POST",
+        `/repos/${owner}/${name}/statuses/${encodeURIComponent(input.sha)}`,
+        ctx,
+        payload,
+      ),
+    );
+    const rawState = strOf(raw.state, input.state);
+    const state: GitHubCommitStatusState =
+      rawState === "pending" ||
+      rawState === "success" ||
+      rawState === "failure" ||
+      rawState === "error"
+        ? rawState
+        : input.state;
+    return {
+      id: intOf(raw.id),
+      state,
+      context: strOf(raw.context, input.context),
+      description: strOf(raw.description, input.description),
+      targetUrl: typeof raw.target_url === "string" ? raw.target_url : null,
+    };
   }
 
   async getPullRequest(
@@ -383,33 +514,43 @@ export class GitHubApiClient<TContext = Ctx<PiRoamPrincipal>> {
       readonly body?: string;
       readonly commitId?: string;
       readonly comments?: readonly GitHubReviewInlineComment[];
+      readonly fallbackToCommentOn422?: boolean;
     },
     ctx: TContext,
   ): Promise<GitHubSubmittedReview> {
     const [owner, name] = assertValidRepo(input.repo);
-    const payload: Record<string, unknown> = { event: input.event };
-    if (input.body !== undefined) {
-      payload.body = input.body;
+    const apiPath = `/repos/${owner}/${name}/pulls/${String(input.pullNumber)}/reviews`;
+    const buildPayload = (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES") => {
+      const payload: Record<string, unknown> = { event };
+      if (input.body !== undefined) {
+        payload.body = input.body;
+      }
+      if (input.commitId !== undefined && input.commitId.length > 0) {
+        payload.commit_id = input.commitId;
+      }
+      if (input.comments !== undefined && input.comments.length > 0) {
+        payload.comments = input.comments.map((c) => ({
+          path: c.path,
+          line: c.line,
+          side: c.side ?? "RIGHT",
+          body: c.body,
+        }));
+      }
+      return payload;
+    };
+
+    let resp = await this.#fetchRaw("POST", apiPath, ctx, { body: buildPayload(input.event) });
+    if (resp.status === 422 && input.fallbackToCommentOn422 === true && input.event !== "COMMENT") {
+      resp = await this.#fetchRaw("POST", apiPath, ctx, { body: buildPayload("COMMENT") });
     }
-    if (input.commitId !== undefined && input.commitId.length > 0) {
-      payload.commit_id = input.commitId;
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => "");
+      throw new PluginError(
+        githubPlugin.id("github-api-error"),
+        `GitHub API POST ${apiPath} failed (HTTP ${String(resp.status)}): ${detail.slice(0, 400)}`,
+      );
     }
-    if (input.comments !== undefined && input.comments.length > 0) {
-      payload.comments = input.comments.map((c) => ({
-        path: c.path,
-        line: c.line,
-        side: c.side ?? "RIGHT",
-        body: c.body,
-      }));
-    }
-    const raw = objOf(
-      await this.#requestJson(
-        "POST",
-        `/repos/${owner}/${name}/pulls/${String(input.pullNumber)}/reviews`,
-        ctx,
-        payload,
-      ),
-    );
+    const raw = objOf((await resp.json()) as unknown);
     return {
       id: intOf(raw.id),
       state: strOf(raw.state),

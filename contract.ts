@@ -470,6 +470,35 @@ export const GitHubSubmittedReview = obj({
 });
 export type GitHubSubmittedReview = Static<typeof GitHubSubmittedReview>;
 
+/** UTF-8 file content fetched from a GitHub repository ref. */
+export const GitHubFileContent = obj({
+  path: str(),
+  sha: str(),
+  content: str(),
+});
+export type GitHubFileContent = Static<typeof GitHubFileContent>;
+
+/** Unified diff of a pull request with truncation metadata. */
+export const GitHubPullRequestDiff = obj({
+  diff: str(),
+  truncated: bool(),
+});
+export type GitHubPullRequestDiff = Static<typeof GitHubPullRequestDiff>;
+
+/** GitHub commit status state. */
+export const GitHubCommitStatusState = oneOf("pending", "success", "failure", "error");
+export type GitHubCommitStatusState = Static<typeof GitHubCommitStatusState>;
+
+/** Created GitHub commit status check. */
+export const GitHubCommitStatusResult = obj({
+  id: int(),
+  state: GitHubCommitStatusState,
+  context: str(),
+  description: str(),
+  targetUrl: union([str(), nul()]),
+});
+export type GitHubCommitStatusResult = Static<typeof GitHubCommitStatusResult>;
+
 /**
  * Global singleton `WebhookSource` for GitHub, seeded in Pi.
  * Inherits all `WebhookSource` management/vault/replay members, adds strongly-typed

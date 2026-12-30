@@ -157,4 +157,129 @@ describe("GitHubApiClient & RS256 App JWT", () => {
     assert.equal(tokenMintCount, 1);
     assert.ok(calls.slice(1).every((c) => c.auth === "Bearer ghs_minted_install_tok"));
   });
+
+  it("supports getFileContent, getPullRequestDiff, setCommitStatus, and 422 fallback to COMMENT", async () => {
+    const store = new Map<string, string>([["system:github/token", "ghp_test_token"]]);
+    const secrets: SecretLookup<Context> = {
+      read: (ns, key) => Promise.resolve(store.get(`${ns}:${key}`) ?? null),
+    };
+
+    const reviewEvents: string[] = [];
+    let statusBody: Record<string, unknown> | undefined;
+
+    const mockFetch: typeof fetch = (input, init) => {
+      const url = new URL(String(input));
+      const headers = new Headers(init?.headers);
+
+      if (url.pathname === "/repos/igouss/demo/contents/ARCHITECTURE.md") {
+        if (url.searchParams.get("ref") === "missing") {
+          return Promise.resolve(new Response("Not Found", { status: 404 }));
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              type: "file",
+              path: "ARCHITECTURE.md",
+              sha: "blobsha1",
+              encoding: "base64",
+              content: Buffer.from("# Arch\nKeep core pure.\n", "utf8").toString("base64"),
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+
+      if (
+        url.pathname === "/repos/igouss/demo/pulls/9" &&
+        headers.get("accept") === "application/vnd.github.v3.diff"
+      ) {
+        return Promise.resolve(
+          new Response("diff --git a/a.ts b/a.ts\n" + "+x\n".repeat(100), { status: 200 }),
+        );
+      }
+
+      if (url.pathname === "/repos/igouss/demo/statuses/deadbeef") {
+        statusBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 55,
+              state: statusBody.state,
+              context: statusBody.context,
+              description: statusBody.description,
+              target_url: statusBody.target_url ?? null,
+            }),
+            { status: 201 },
+          ),
+        );
+      }
+
+      if (url.pathname === "/repos/igouss/demo/pulls/9/reviews") {
+        const parsed = JSON.parse(String(init?.body)) as { event: string };
+        reviewEvents.push(parsed.event);
+        if (parsed.event === "REQUEST_CHANGES") {
+          return Promise.resolve(new Response("Cannot request changes on own PR", { status: 422 }));
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 909,
+              state: "COMMENTED",
+              html_url: "https://github.com/igouss/demo/pull/9#pullrequestreview-909",
+              user: { login: "igouss" },
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+
+      return Promise.resolve(new Response("Not Found", { status: 404 }));
+    };
+
+    const client = new GitHubApiClient({ secrets, fetchFn: mockFetch });
+
+    const file = await client.getFileContent("igouss/demo", "main", "ARCHITECTURE.md", ctx);
+    assert.deepEqual(file, {
+      path: "ARCHITECTURE.md",
+      sha: "blobsha1",
+      content: "# Arch\nKeep core pure.\n",
+    });
+
+    const missing = await client.getFileContent("igouss/demo", "missing", "ARCHITECTURE.md", ctx);
+    assert.equal(missing, null);
+
+    const diffRes = await client.getPullRequestDiff("igouss/demo", 9, ctx, 120);
+    assert.equal(diffRes.truncated, true);
+    assert.match(diffRes.diff, /diff truncated/);
+
+    const status = await client.setCommitStatus(
+      {
+        repo: "igouss/demo",
+        sha: "deadbeef",
+        state: "success",
+        context: "pi-roam/architecture-review",
+        description: "Conforms to ARCHITECTURE.md",
+        targetUrl: "https://github.com/igouss/demo/pull/9#pullrequestreview-909",
+      },
+      ctx,
+    );
+    assert.equal(status.id, 55);
+    assert.equal(status.state, "success");
+    assert.equal(statusBody?.context, "pi-roam/architecture-review");
+
+    const review = await client.submitPullRequestReview(
+      {
+        repo: "igouss/demo",
+        pullNumber: 9,
+        event: "REQUEST_CHANGES",
+        body: "Violates layer boundary",
+        commitId: "deadbeef",
+        comments: [{ path: "src/app.ts", line: 5, body: "Do not import server from web" }],
+        fallbackToCommentOn422: true,
+      },
+      ctx,
+    );
+    assert.deepEqual(reviewEvents, ["REQUEST_CHANGES", "COMMENT"]);
+    assert.equal(review.state, "COMMENTED");
+  });
 });
