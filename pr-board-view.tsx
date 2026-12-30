@@ -1,6 +1,7 @@
 // Main Pull Requests dashboard view on `GitHubWebhookSource`, shown inside the Coding app.
 
 import { Button, EmptyState, SegmentedControl, Stack, Text } from "@earendil-works/elanor-react";
+import { reportError } from "@earendil-works/pi-roam/v1";
 import {
   CallSplitIcon,
   CheckIcon,
@@ -15,7 +16,15 @@ import {
   useRegistry,
 } from "@earendil-works/pi-roam/v1/web";
 import { WorkingMark } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Component,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type {
   GitHubCheckSummary,
   GitHubPullRequestComment,
@@ -23,10 +32,54 @@ import type {
   GitHubTrackedPullRequest,
   GitHubWebhookSource,
 } from "./contract.ts";
-import { GitHubPrActions } from "./contract.web.tsx";
+import { type GitHubPrAction, GitHubPrActions } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import styles from "./pr-board-view.module.css";
 import { SelectedPrKey } from "./pr-selection-slot.ts";
+
+const NO_PR_ACTIONS: readonly GitHubPrAction[] = [];
+
+interface PrActionBoundaryProps {
+  readonly part: string;
+  /** Values whose change resets a caught error (e.g. hot-reloaded component or newly selected PR). */
+  readonly code: readonly unknown[];
+  readonly children: ReactNode;
+}
+
+interface PrActionBoundaryState {
+  readonly code: readonly unknown[];
+  readonly failed: boolean;
+}
+
+/** Isolates a contributed PR action so a render throw never blanks the Pull Requests screen. */
+class PrActionBoundary extends Component<PrActionBoundaryProps, PrActionBoundaryState> {
+  constructor(props: PrActionBoundaryProps) {
+    super(props);
+    this.state = { code: props.code, failed: false };
+  }
+
+  static getDerivedStateFromProps(
+    props: PrActionBoundaryProps,
+    state: PrActionBoundaryState,
+  ): Partial<PrActionBoundaryState> | null {
+    const same =
+      props.code.length === state.code.length &&
+      props.code.every((value, index) => value === state.code[index]);
+    return same ? null : { code: props.code, failed: false };
+  }
+
+  static getDerivedStateFromError(): Partial<PrActionBoundaryState> {
+    return { failed: true };
+  }
+
+  override componentDidCatch(error: unknown): void {
+    reportError(`igouss.github: PR action "${this.props.part}" failed`, error);
+  }
+
+  override render(): ReactNode {
+    return this.state.failed ? null : this.props.children;
+  }
+}
 
 type StateFilter = "open" | "merged" | "closed" | "all";
 type PillTone = "success" | "danger" | "warning" | "info" | "muted";
@@ -79,7 +132,11 @@ export function GitHubPullRequestsScreen({
   const { t } = useMessages(messages);
   const narrow = useNarrowViewport();
   const [selectedKey, setSelectedKey] = usePageSlot(SelectedPrKey);
-  const prActions = useRegistry(GitHubPrActions) ?? [];
+  const prActions = useRegistry(GitHubPrActions) ?? NO_PR_ACTIONS;
+  const headerActions = useMemo(
+    () => prActions.filter((action) => action.slot === "detail-header"),
+    [prActions],
+  );
 
   const [stateFilter, setStateFilter] = useState<StateFilter>("open");
   const [repoFilter, setRepoFilter] = useState<string>("all");
@@ -344,15 +401,20 @@ export function GitHubPullRequestsScreen({
                   </span>
                 </Stack>
                 <div className={styles.detailActions}>
-                  {prActions.map((action) => {
+                  {headerActions.map((action) => {
                     const ActionComponent = action.component;
                     return (
-                      <ActionComponent
-                        key={action.id}
-                        onRefreshPr={() => loadPrDetails(selectedPr)}
-                        pr={selectedPr}
-                        workspace={workspace}
-                      />
+                      <PrActionBoundary
+                        code={[ActionComponent, selectedPr.key]}
+                        key={action.part}
+                        part={action.part}
+                      >
+                        <ActionComponent
+                          onRefreshPr={() => loadPrDetails(selectedPr)}
+                          pr={selectedPr}
+                          workspace={workspace}
+                        />
+                      </PrActionBoundary>
                     );
                   })}
                   {readCap !== undefined && (

@@ -8,7 +8,6 @@ import { bool, idOf, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import {
   CallSplitIcon,
   KeyboardArrowDownIcon,
-  plugin,
   type Target,
   useLinks,
   useMessages,
@@ -24,11 +23,12 @@ import {
   GitHubWebhookSource,
   type GitHubWebhookSourceId,
 } from "./contract.ts";
+import { githubWeb } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { githubPlugin } from "./plugin.ts";
 import { SelectedPrKey } from "./pr-selection-slot.ts";
 
-const RailOpen = plugin("igouss.github").pageSlot<boolean>("pr-rail-open", {
+const RailOpen = githubWeb.pageSlot<boolean>("pr-rail-open", {
   initial: true,
   stored: { version: 1, schema: bool() },
 });
