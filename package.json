@@ -1,6 +1,6 @@
 {
   "name": "igouss-github",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Strongly-typed GitHub webhook source and event streams for Pi Roam, built on igouss.webhooks.",
   "license": "MIT",
   "type": "module",

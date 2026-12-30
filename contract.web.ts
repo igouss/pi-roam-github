@@ -37,4 +37,4 @@ export interface GitHubPrAction {
 export const GitHubPrActions = githubPlugin.registry<
   readonly GitHubPrAction[],
   readonly GitHubPrAction[]
->("pr-actions", { version: 2 });
+>("pr-actions", { version: 1 });

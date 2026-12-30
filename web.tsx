@@ -13,41 +13,11 @@ import {
   WEBHOOK_SOURCE_SETTINGS_READ,
   WebhookSourceSettingsView,
 } from "igouss-webhooks/contract.web";
-import type { ComponentType } from "react";
 import { GitHubPullRequestsView, GitHubWebhookSource } from "./contract.ts";
-import {
-  type GitHubPrAction,
-  type GitHubPrActionProps,
-  GitHubPrActions,
-} from "./contract.web.ts";
+import { type GitHubPrAction, GitHubPrActions } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { GitHubPullRequestsScreen } from "./pr-board-view.tsx";
 import { PULL_REQUESTS_SECTION } from "./pr-rail-section.tsx";
-
-interface GitHubPrActionV1 {
-  readonly id: string;
-  readonly order?: number;
-  readonly component: ComponentType<GitHubPrActionProps>;
-}
-
-function upgradePrActionsV1(old: readonly GitHubPrActionV1[]): readonly GitHubPrAction[] {
-  return old.map((action) => ({
-    slot: "detail-header",
-    part: action.id,
-    order: action.order,
-    component: action.component,
-  }));
-}
-
-function downgradePrActionsToV1(current: readonly GitHubPrAction[]): readonly GitHubPrActionV1[] {
-  return current
-    .filter((action) => action.slot === "detail-header")
-    .map((action) => ({
-      id: action.part,
-      order: action.order,
-      component: action.component,
-    }));
-}
 
 function composePrActions(
   table: RegistryTable<readonly GitHubPrAction[]>,
@@ -91,15 +61,7 @@ function GitHubSourceSettings({
 }
 
 export default defineFacet((host, self) => {
-  host.serve(GitHubPrActions, {
-    compose: composePrActions,
-    accepts: {
-      1: {
-        contribution: (old: readonly GitHubPrActionV1[]) => upgradePrActionsV1(old),
-        value: downgradePrActionsToV1,
-      },
-    },
-  });
+  host.serve(GitHubPrActions, { compose: composePrActions });
   thingPage(self, GitHubWebhookSource, {
     title: messages.message("webhooksTitle"),
     icon: CloudSyncIcon,
