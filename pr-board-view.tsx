@@ -1,6 +1,6 @@
 // Main Pull Requests dashboard view on `GitHubWebhookSource`, shown inside the Coding app.
 
-import { Button, Stack, Text } from "@earendil-works/elanor-react";
+import { Button, SegmentedControl, Stack, Text } from "@earendil-works/elanor-react";
 import {
   CallSplitIcon,
   CheckIcon,
@@ -14,7 +14,7 @@ import {
   usePageSlot,
   useRegistry,
 } from "@earendil-works/pi-roam/v1/web";
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   GitHubCheckSummary,
   GitHubPullRequestComment,
@@ -24,9 +24,11 @@ import type {
 } from "./contract.ts";
 import { GitHubPrActions } from "./contract.web.tsx";
 import { messages } from "./messages.ts";
+import styles from "./pr-board-view.module.css";
 import { SelectedPrKey } from "./pr-selection-slot.ts";
 
 type StateFilter = "open" | "merged" | "closed" | "all";
+type PillTone = "success" | "danger" | "warning" | "info" | "muted";
 
 interface LoadedPrDetail {
   readonly key: string;
@@ -40,48 +42,19 @@ function shortRepo(repo: string): string {
   return repo.split("/")[1] ?? repo;
 }
 
-function pillColors(tone: "success" | "danger" | "warning" | "muted" | "purple"): CSSProperties {
-  const palette = {
-    success: { bg: "rgba(63, 185, 80, 0.14)", fg: "#3fb950", border: "rgba(63, 185, 80, 0.35)" },
-    danger: { bg: "rgba(229, 83, 75, 0.14)", fg: "#e5534b", border: "rgba(229, 83, 75, 0.35)" },
-    warning: { bg: "rgba(210, 153, 34, 0.15)", fg: "#d29922", border: "rgba(210, 153, 34, 0.35)" },
-    purple: { bg: "rgba(163, 113, 247, 0.16)", fg: "#a371f7", border: "rgba(163, 113, 247, 0.35)" },
-    muted: { bg: "rgba(139, 148, 158, 0.14)", fg: "#8b949e", border: "rgba(139, 148, 158, 0.3)" },
-  }[tone];
-  return {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "4px",
-    padding: "2px 8px",
-    borderRadius: "999px",
-    fontSize: "12px",
-    fontWeight: 500,
-    backgroundColor: palette.bg,
-    color: palette.fg,
-    border: `1px solid ${palette.border}`,
-    whiteSpace: "nowrap",
-  };
-}
-
-function statusPillForPr(pr: GitHubTrackedPullRequest): { label: string; style: CSSProperties } {
-  if (pr.merged) return { label: "Merged", style: pillColors("purple") };
-  if (pr.state === "closed") return { label: "Closed", style: pillColors("danger") };
-  if (pr.draft) return { label: "Draft", style: pillColors("muted") };
-  return { label: "Open", style: pillColors("success") };
-}
-
-function ciPill(state: GitHubTrackedPullRequest["ciState"]): { label: string; style: CSSProperties } | null {
-  if (state === "success") return { label: "Checks passed", style: pillColors("success") };
-  if (state === "failure") return { label: "Checks failed", style: pillColors("danger") };
-  if (state === "pending") return { label: "Checks pending", style: pillColors("warning") };
-  return null;
-}
-
-function reviewPill(state: GitHubTrackedPullRequest["reviewState"]): { label: string; style: CSSProperties } | null {
-  if (state === "approved") return { label: "Approved", style: pillColors("success") };
-  if (state === "changes_requested") return { label: "Changes requested", style: pillColors("danger") };
-  if (state === "commented") return { label: "Reviewed", style: pillColors("muted") };
-  return null;
+function pillClass(tone: PillTone): string {
+  switch (tone) {
+    case "success":
+      return `${styles.pill} ${styles.pillSuccess}`;
+    case "danger":
+      return `${styles.pill} ${styles.pillDanger}`;
+    case "warning":
+      return `${styles.pill} ${styles.pillWarning}`;
+    case "info":
+      return `${styles.pill} ${styles.pillInfo}`;
+    case "muted":
+      return `${styles.pill} ${styles.pillMuted}`;
+  }
 }
 
 function relativeTime(ms: number): string {
@@ -111,6 +84,7 @@ export function GitHubPullRequestsScreen({
   const [repoFilter, setRepoFilter] = useState<string>("all");
   const [detail, setDetail] = useState<LoadedPrDetail | null>(null);
   const autoSyncedRef = useRef(false);
+  const detailSeqRef = useRef(0);
 
   // Trigger an initial sync once if the board has never been synced yet.
   useEffect(() => {
@@ -146,22 +120,29 @@ export function GitHubPullRequestsScreen({
   const loadPrDetails = useCallback(
     (pr: GitHubTrackedPullRequest) => {
       if (readCap === undefined) return;
-      void detailAction.run(async (ctx) => {
-        const [files, comments, checkRes] = await Promise.all([
-          readCap.listPullRequestFiles({ repo: pr.repo, pullNumber: pr.number }, ctx),
-          readCap.listPullRequestComments({ repo: pr.repo, pullNumber: pr.number }, ctx),
-          pr.headSha.length > 0
-            ? readCap.getCommitChecks({ repo: pr.repo, sha: pr.headSha }, ctx)
-            : Promise.resolve({ ciState: pr.ciState, checks: pr.checks }),
-        ]);
-        setDetail({
-          key: pr.key,
-          files,
-          comments,
-          checks: checkRes.checks,
-          ciState: checkRes.ciState,
+      const seq = detailSeqRef.current + 1;
+      detailSeqRef.current = seq;
+      void detailAction
+        .overlap(async (ctx): Promise<LoadedPrDetail> => {
+          const [files, comments, checkRes] = await Promise.all([
+            readCap.listPullRequestFiles({ repo: pr.repo, pullNumber: pr.number }, ctx),
+            readCap.listPullRequestComments({ repo: pr.repo, pullNumber: pr.number }, ctx),
+            pr.headSha.length > 0
+              ? readCap.getCommitChecks({ repo: pr.repo, sha: pr.headSha }, ctx)
+              : Promise.resolve({ ciState: pr.ciState, checks: pr.checks }),
+          ]);
+          return {
+            key: pr.key,
+            files,
+            comments,
+            checks: checkRes.checks,
+            ciState: checkRes.ciState,
+          };
+        })
+        .then((outcome) => {
+          if (outcome.kind !== "done" || detailSeqRef.current !== seq) return;
+          setDetail(outcome.value);
         });
-      });
     },
     [detailAction, readCap],
   );
@@ -191,17 +172,40 @@ export function GitHubPullRequestsScreen({
   const activeDetail = selectedPr !== null && detail?.key === selectedPr.key ? detail : null;
   const shownChecks = activeDetail?.checks ?? selectedPr?.checks ?? [];
 
+  const statusPillForPr = (pr: GitHubTrackedPullRequest): { label: string; tone: PillTone } => {
+    if (pr.merged) return { label: t("statusMerged"), tone: "info" };
+    if (pr.state === "closed") return { label: t("statusClosed"), tone: "danger" };
+    if (pr.draft) return { label: t("statusDraft"), tone: "muted" };
+    return { label: t("statusOpen"), tone: "success" };
+  };
+
+  const ciPill = (state: GitHubTrackedPullRequest["ciState"]): { label: string; tone: PillTone } | null => {
+    if (state === "success") return { label: t("checksPassed"), tone: "success" };
+    if (state === "failure") return { label: t("checksFailed"), tone: "danger" };
+    if (state === "pending") return { label: t("checksPending"), tone: "warning" };
+    return null;
+  };
+
+  const reviewPill = (
+    state: GitHubTrackedPullRequest["reviewState"],
+  ): { label: string; tone: PillTone } | null => {
+    if (state === "approved") return { label: t("reviewApproved"), tone: "success" };
+    if (state === "changes_requested") return { label: t("reviewChangesRequested"), tone: "danger" };
+    if (state === "commented") return { label: t("reviewCommented"), tone: "muted" };
+    return null;
+  };
+
   return (
-    <div style={CONTAINER} data-github-pr-board="">
-      <div style={HEADER}>
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+    <div className={styles.container} data-github-pr-board="">
+      <div className={styles.header}>
+        <div className={styles.headerTitle}>
           <CallSplitIcon />
           <Stack gap="xSmall">
             <Text>
               <strong>{t("pullRequestsTitle")}</strong>
             </Text>
             {board.syncedAt !== null && (
-              <span style={MUTED_TEXT}>Synced {relativeTime(board.syncedAt)}</span>
+              <span className={styles.mutedText}>{t("syncedAt", relativeTime(board.syncedAt))}</span>
             )}
           </Stack>
         </div>
@@ -210,7 +214,7 @@ export function GitHubPullRequestsScreen({
             data-github-pr-sync=""
             pending={syncAction.pending}
             onClick={() =>
-              syncAction.run((ctx) =>
+              void syncAction.run((ctx) =>
                 readCap.syncPullRequests(repoFilter === "all" ? {} : { repos: [repoFilter] }, ctx),
               )
             }
@@ -222,68 +226,55 @@ export function GitHubPullRequestsScreen({
 
       <ErrorLine text={syncAction.error} />
 
-      <div style={FILTER_BAR}>
-        {(["open", "merged", "closed", "all"] as const).map((tab) => {
-          const active = stateFilter === tab;
-          const label =
-            tab === "open"
-              ? `${t("filterOpen")} (${counts.open})`
-              : tab === "merged"
-                ? `${t("filterMerged")} (${counts.merged})`
-                : tab === "closed"
-                  ? `${t("filterClosed")} (${counts.closed})`
-                  : `${t("filterAll")} (${counts.all})`;
-          return (
-            <button
-              key={tab}
-              type="button"
-              data-github-pr-filter={tab}
-              onClick={() => setStateFilter(tab)}
-              style={chipStyle(active)}
-            >
-              {label}
-            </button>
-          );
-        })}
+      <div className={styles.filterBar}>
+        <SegmentedControl.Root
+          onValueChange={(values) => {
+            const next = values[0] as StateFilter | undefined;
+            if (next !== undefined) setStateFilter(next);
+          }}
+          value={[stateFilter]}
+        >
+          <SegmentedControl.Item data-github-pr-filter="open" value="open">
+            {t("filterOpen")} ({counts.open})
+          </SegmentedControl.Item>
+          <SegmentedControl.Item data-github-pr-filter="merged" value="merged">
+            {t("filterMerged")} ({counts.merged})
+          </SegmentedControl.Item>
+          <SegmentedControl.Item data-github-pr-filter="closed" value="closed">
+            {t("filterClosed")} ({counts.closed})
+          </SegmentedControl.Item>
+          <SegmentedControl.Item data-github-pr-filter="all" value="all">
+            {t("filterAll")} ({counts.all})
+          </SegmentedControl.Item>
+        </SegmentedControl.Root>
 
         {repos.length > 0 && (
-          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginInlineStart: "auto" }}>
-            <button
-              type="button"
+          <div className={styles.repoFilters}>
+            <Button
+              hierarchy={repoFilter === "all" ? "secondary" : "tertiary"}
               onClick={() => setRepoFilter("all")}
-              style={chipStyle(repoFilter === "all")}
             >
               {t("allRepos")}
-            </button>
+            </Button>
             {repos.map((repo) => (
-              <button
+              <Button
                 key={repo}
-                type="button"
+                hierarchy={repoFilter === repo ? "secondary" : "tertiary"}
                 onClick={() => setRepoFilter(repo)}
-                style={chipStyle(repoFilter === repo)}
               >
                 {shortRepo(repo)}
-              </button>
+              </Button>
             ))}
           </div>
         )}
       </div>
 
       {filteredPrs.length === 0 ? (
-        <div style={EMPTY_BOX} data-github-pr-empty="">
+        <div className={styles.emptyBox} data-github-pr-empty="">
           <Text>{t("noPrs")}</Text>
         </div>
       ) : (
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: narrow ? "1fr" : "minmax(280px, 1fr) minmax(340px, 1.35fr)",
-            gap: "16px",
-            alignItems: "start",
-            minHeight: 0,
-            flex: 1,
-          }}
-        >
+        <div className={narrow ? `${styles.grid} ${styles.gridNarrow}` : styles.grid}>
           <Stack gap="xSmall" data-github-pr-list="">
             {filteredPrs.map((pr) => {
               const isSelected = selectedPr?.key === pr.key;
@@ -296,29 +287,21 @@ export function GitHubPullRequestsScreen({
                   type="button"
                   data-github-pr-card={pr.key}
                   onClick={() => setSelectedKey(pr.key)}
-                  style={{
-                    ...PR_CARD,
-                    borderColor: isSelected
-                      ? "var(--semantic-color-border-focus, #58a6ff)"
-                      : "var(--semantic-color-border-subtle, rgba(127,127,127,0.25))",
-                    backgroundColor: isSelected
-                      ? "var(--semantic-color-background-surface-raised, rgba(88, 166, 255, 0.08))"
-                      : "transparent",
-                  }}
+                  className={isSelected ? `${styles.prCard} ${styles.prCardSelected}` : styles.prCard}
                 >
-                  <div style={{ display: "flex", justifyContent: "space-between", gap: "8px", width: "100%" }}>
-                    <span style={MUTED_TEXT}>
+                  <div className={styles.prCardMeta}>
+                    <span className={styles.mutedText}>
                       {shortRepo(pr.repo)}#{pr.number}
                     </span>
-                    <span style={MUTED_TEXT}>{relativeTime(pr.updatedAt)}</span>
+                    <span className={styles.mutedText}>{relativeTime(pr.updatedAt)}</span>
                   </div>
-                  <div style={{ fontWeight: 600, textAlign: "start", lineHeight: 1.35 }}>{pr.title}</div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
-                    <span style={status.style}>{status.label}</span>
-                    {ci !== null && <span style={ci.style}>{ci.label}</span>}
-                    {rev !== null && <span style={rev.style}>{rev.label}</span>}
+                  <div className={styles.prCardTitle}>{pr.title}</div>
+                  <div className={styles.pillRow}>
+                    <span className={pillClass(status.tone)}>{status.label}</span>
+                    {ci !== null && <span className={pillClass(ci.tone)}>{ci.label}</span>}
+                    {rev !== null && <span className={pillClass(rev.tone)}>{rev.label}</span>}
                   </div>
-                  <div style={MUTED_TEXT}>
+                  <div className={styles.mutedText}>
                     @{pr.authorLogin} · <code>{pr.headRef}</code> → <code>{pr.baseRef}</code>
                   </div>
                 </button>
@@ -327,25 +310,25 @@ export function GitHubPullRequestsScreen({
           </Stack>
 
           {selectedPr === null ? (
-            <div style={EMPTY_BOX}>
+            <div className={styles.emptyBox}>
               <Text>{t("selectPrHint")}</Text>
             </div>
           ) : (
-            <div style={DETAIL_PANE} data-github-pr-detail={selectedPr.key}>
-              <div style={{ display: "flex", justifyContent: "space-between", gap: "12px", alignItems: "flex-start" }}>
+            <div className={styles.detailPane} data-github-pr-detail={selectedPr.key} data-selectable="">
+              <div className={styles.detailHeader}>
                 <Stack gap="xSmall">
-                  <span style={MUTED_TEXT}>
+                  <span className={styles.mutedText}>
                     {selectedPr.repo}#{selectedPr.number} · @{selectedPr.authorLogin}
                   </span>
                   <Text>
                     <strong>{selectedPr.title}</strong>
                   </Text>
-                  <span style={MUTED_TEXT}>
+                  <span className={styles.mutedText}>
                     <code>{selectedPr.headRef}</code> → <code>{selectedPr.baseRef}</code> (
                     <code>{selectedPr.headSha.slice(0, 8)}</code>)
                   </span>
                 </Stack>
-                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end" }}>
+                <div className={styles.detailActions}>
                   {prActions.map((action) => {
                     const ActionComponent = action.component;
                     return (
@@ -370,7 +353,7 @@ export function GitHubPullRequestsScreen({
                     href={selectedPr.htmlUrl}
                     target="_blank"
                     rel="noreferrer"
-                    style={EXTERNAL_LINK}
+                    className={styles.externalLink}
                   >
                     {t("openOnGitHub")} ↗
                   </a>
@@ -379,40 +362,40 @@ export function GitHubPullRequestsScreen({
 
               <ErrorLine text={detailAction.error} />
 
-              <section style={SECTION}>
-                <div style={SECTION_TITLE}>{t("checksHeading")}</div>
+              <section className={styles.section}>
+                <div className={styles.sectionTitle}>{t("checksHeading")}</div>
                 {shownChecks.length === 0 ? (
-                  <span style={MUTED_TEXT}>{t("noChecks")}</span>
+                  <span className={styles.mutedText}>{t("noChecks")}</span>
                 ) : (
                   <Stack gap="xSmall">
                     {shownChecks.map((check) => (
-                      <div key={`${check.name}:${check.status}`} style={CHECK_ROW}>
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                      <div key={`${check.name}:${check.status}`} className={styles.checkRow}>
+                        <span className={styles.checkLabel}>
                           {check.status === "success" ? (
-                            <span style={{ color: "#3fb950", display: "inline-flex" }}>
+                            <span className={styles.iconSuccess}>
                               <CheckIcon />
                             </span>
                           ) : check.status === "failure" ? (
-                            <span style={{ color: "#e5534b", display: "inline-flex" }}>
+                            <span className={styles.iconDanger}>
                               <ErrorIcon />
                             </span>
                           ) : (
                             <span
-                              style={{
-                                width: "8px",
-                                height: "8px",
-                                borderRadius: "50%",
-                                backgroundColor: check.status === "pending" ? "#d29922" : "#8b949e",
-                                marginInline: "4px",
-                              }}
+                              className={
+                                check.status === "pending"
+                                  ? `${styles.checkDot} ${styles.checkDotPending}`
+                                  : styles.checkDot
+                              }
                             />
                           )}
                           <strong>{check.name}</strong>
                         </span>
-                        <span style={{ ...MUTED_TEXT, flex: 1 }}>{check.description}</span>
+                        <span className={`${styles.mutedText} ${styles.checkDescription}`}>
+                          {check.description}
+                        </span>
                         {check.targetUrl !== null && (
-                          <a href={check.targetUrl} target="_blank" rel="noreferrer" style={{ fontSize: "12px" }}>
-                            Details ↗
+                          <a href={check.targetUrl} target="_blank" rel="noreferrer" className={styles.mutedText}>
+                            {t("detailsLink")} ↗
                           </a>
                         )}
                       </div>
@@ -421,50 +404,46 @@ export function GitHubPullRequestsScreen({
                 )}
               </section>
 
-              <section style={SECTION}>
-                <div style={SECTION_TITLE}>
+              <section className={styles.section}>
+                <div className={styles.sectionTitle}>
                   {t("filesHeading")} {activeDetail !== null ? `(${activeDetail.files.length})` : ""}
                 </div>
                 {activeDetail === null ? (
-                  <span style={MUTED_TEXT}>Loading changed files...</span>
+                  <span className={styles.mutedText}>{t("loadingFiles")}</span>
                 ) : (
                   <Stack gap="xSmall">
                     {activeDetail.files.map((file) => (
-                      <div key={file.filename} style={FILE_ROW}>
-                        <code style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
-                          {file.filename}
-                        </code>
-                        <span style={{ color: "#3fb950", fontSize: "12px" }}>+{file.additions}</span>
-                        <span style={{ color: "#e5534b", fontSize: "12px" }}>-{file.deletions}</span>
+                      <div key={file.filename} className={styles.fileRow}>
+                        <code className={styles.fileName}>{file.filename}</code>
+                        <span className={styles.additions}>+{file.additions}</span>
+                        <span className={styles.deletions}>-{file.deletions}</span>
                       </div>
                     ))}
                   </Stack>
                 )}
               </section>
 
-              <section style={SECTION}>
-                <div style={SECTION_TITLE}>
+              <section className={styles.section}>
+                <div className={styles.sectionTitle}>
                   {t("commentsHeading")} {activeDetail !== null ? `(${activeDetail.comments.length})` : ""}
                 </div>
                 {activeDetail === null ? (
-                  <span style={MUTED_TEXT}>Loading comments...</span>
+                  <span className={styles.mutedText}>{t("loadingComments")}</span>
                 ) : activeDetail.comments.length === 0 ? (
-                  <span style={MUTED_TEXT}>{t("noComments")}</span>
+                  <span className={styles.mutedText}>{t("noComments")}</span>
                 ) : (
                   <Stack gap="xSmall">
                     {activeDetail.comments.map((comment) => (
-                      <div key={`${comment.kind}-${comment.id}`} style={COMMENT_BOX}>
-                        <div style={{ display: "flex", justifyContent: "space-between", gap: "8px" }}>
+                      <div key={`${comment.kind}-${comment.id}`} className={styles.commentBox}>
+                        <div className={styles.commentHeader}>
                           <strong>@{comment.authorLogin}</strong>
-                          <span style={MUTED_TEXT}>
+                          <span className={styles.mutedText}>
                             {comment.path !== null
                               ? `${comment.path}${comment.line !== null ? `:${comment.line}` : ""}`
                               : comment.kind}
                           </span>
                         </div>
-                        <div style={{ whiteSpace: "pre-wrap", fontSize: "13px", lineHeight: 1.45 }}>
-                          {comment.body}
-                        </div>
+                        <div className={styles.commentBody}>{comment.body}</div>
                       </div>
                     ))}
                   </Stack>
@@ -477,125 +456,3 @@ export function GitHubPullRequestsScreen({
     </div>
   );
 }
-
-function chipStyle(active: boolean): CSSProperties {
-  return {
-    padding: "4px 10px",
-    borderRadius: "999px",
-    fontSize: "12px",
-    fontWeight: active ? 600 : 400,
-    cursor: "pointer",
-    border: active
-      ? "1px solid var(--semantic-color-border-focus, #58a6ff)"
-      : "1px solid var(--semantic-color-border-subtle, rgba(127,127,127,0.3))",
-    backgroundColor: active ? "rgba(88, 166, 255, 0.14)" : "transparent",
-    color: "inherit",
-  };
-}
-
-const CONTAINER: CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  gap: "14px",
-  padding: "16px 20px",
-  height: "100%",
-  overflow: "auto",
-  boxSizing: "border-box",
-};
-
-const HEADER: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: "12px",
-  flexWrap: "wrap",
-};
-
-const FILTER_BAR: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: "6px",
-  flexWrap: "wrap",
-};
-
-const MUTED_TEXT: CSSProperties = {
-  fontSize: "12px",
-  color: "var(--semantic-color-text-secondary, #8b949e)",
-};
-
-const EMPTY_BOX: CSSProperties = {
-  padding: "24px",
-  borderRadius: "8px",
-  border: "1px dashed var(--semantic-color-border-subtle, rgba(127,127,127,0.3))",
-  textAlign: "center",
-};
-
-const PR_CARD: CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  gap: "6px",
-  width: "100%",
-  padding: "10px 12px",
-  borderRadius: "8px",
-  border: "1px solid",
-  cursor: "pointer",
-  color: "inherit",
-  textAlign: "start",
-};
-
-const DETAIL_PANE: CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  gap: "16px",
-  padding: "14px 16px",
-  borderRadius: "10px",
-  border: "1px solid var(--semantic-color-border-subtle, rgba(127,127,127,0.25))",
-};
-
-const SECTION: CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  gap: "8px",
-  paddingTop: "10px",
-  borderTop: "1px solid var(--semantic-color-border-subtle, rgba(127,127,127,0.2))",
-};
-
-const SECTION_TITLE: CSSProperties = {
-  fontSize: "13px",
-  fontWeight: 600,
-};
-
-const CHECK_ROW: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: "8px",
-  fontSize: "13px",
-  flexWrap: "wrap",
-};
-
-const FILE_ROW: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: "8px",
-  fontSize: "12px",
-};
-
-const COMMENT_BOX: CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  gap: "4px",
-  padding: "8px 10px",
-  borderRadius: "6px",
-  backgroundColor: "rgba(127, 127, 127, 0.08)",
-};
-
-const EXTERNAL_LINK: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  padding: "6px 10px",
-  borderRadius: "6px",
-  fontSize: "13px",
-  textDecoration: "none",
-  border: "1px solid var(--semantic-color-border-subtle, rgba(127,127,127,0.35))",
-  color: "inherit",
-};

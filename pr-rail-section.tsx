@@ -94,13 +94,6 @@ function PullRequestsRailSection({ root }: { readonly root: WorkspaceId }) {
             <SideNavigation.Item data-github-pr-open-all="">
               <SideNavigation.Link
                 href={links.href(boardTarget)}
-                onClick={(event) => {
-                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) {
-                    return;
-                  }
-                  event.preventDefault();
-                  links.open(boardTarget);
-                }}
                 style={{ ...ALL_LINK, opacity: 0.78 }}
               >
                 <span style={ONE_LINE}>{t("railOpenAll")}</span>
@@ -151,17 +144,17 @@ function shortRepoName(repo: string): string {
 }
 
 function ciDotColor(pr: GitHubTrackedPullRequest): string {
-  if (pr.draft) return "var(--semantic-color-text-tertiary, #888)";
+  if (pr.draft) return "var(--semantic-color-text-tertiary)";
   if (pr.ciState === "failure" || pr.reviewState === "changes_requested") {
-    return "var(--semantic-color-status-danger, #e5534b)";
+    return "var(--semantic-color-status-danger)";
   }
   if (pr.ciState === "pending") {
-    return "var(--semantic-color-status-warning, #d29922)";
+    return "var(--semantic-color-status-warning)";
   }
   if (pr.ciState === "success" || pr.reviewState === "approved") {
-    return "var(--semantic-color-status-success, #3fb950)";
+    return "var(--semantic-color-status-success)";
   }
-  return "var(--semantic-color-text-secondary, #8b949e)";
+  return "var(--semantic-color-text-secondary)";
 }
 
 const PullRequestRow = memo(function PullRequestRow({
@@ -189,9 +182,7 @@ const PullRequestRow = memo(function PullRequestRow({
         href={links.href(target)}
         onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
-          event.preventDefault();
           onSelect();
-          links.open(target);
         }}
         style={{ ...ROW_LINK, font, minBlockSize: height, ...(pr.draft ? { opacity: 0.65 } : {}) }}
       >
