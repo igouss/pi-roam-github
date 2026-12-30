@@ -1,6 +1,7 @@
 import { arr, bool, int, method, nul, obj, oneOf, opt, str, union } from "@earendil-works/pi-roam/v1";
 import {
   GitHubApiAuthStatus,
+  GitHubCommitChecks,
   GitHubCommitStatusResult,
   GitHubCommitStatusState,
   GitHubCreatedComment,
@@ -27,6 +28,19 @@ export const GitHubClient = githubPlugin.local("client", {
   params: {},
   members: {
     authStatus: method(obj({}), GitHubApiAuthStatus),
+    listAccessibleRepos: method(obj({ limit: opt(int({ min: 1, max: 100 })) }), arr(GitHubRepoFullName)),
+    listRepositoryPullRequests: method(
+      obj({
+        repo: GitHubRepoFullName,
+        state: opt(oneOf("open", "closed", "all")),
+        limit: opt(int({ min: 1, max: 50 })),
+      }),
+      arr(GitHubPullRequest),
+    ),
+    getCommitChecks: method(
+      obj({ repo: GitHubRepoFullName, sha: str({ min: 1, max: 64 }) }),
+      GitHubCommitChecks,
+    ),
     getFileContent: method(
       obj({
         repo: GitHubRepoFullName,

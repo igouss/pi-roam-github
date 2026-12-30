@@ -499,19 +499,84 @@ export const GitHubCommitStatusResult = obj({
 });
 export type GitHubCommitStatusResult = Static<typeof GitHubCommitStatusResult>;
 
+/** Normalized CI check run or commit status item shown on a pull request. */
+export const GitHubCheckSummary = obj({
+  name: str(),
+  status: oneOf("pending", "success", "failure", "neutral"),
+  description: str(),
+  targetUrl: union([str(), nul()]),
+});
+export type GitHubCheckSummary = Static<typeof GitHubCheckSummary>;
+
+/** Aggregate CI status and individual checks for a commit SHA. */
+export const GitHubCommitChecks = obj({
+  ciState: oneOf("pending", "success", "failure", "unknown"),
+  checks: arr(GitHubCheckSummary),
+});
+export type GitHubCommitChecks = Static<typeof GitHubCommitChecks>;
+
+/** Review decision/state summary for a tracked pull request. */
+export const GitHubPrReviewState = oneOf("approved", "changes_requested", "commented", "pending");
+export type GitHubPrReviewState = Static<typeof GitHubPrReviewState>;
+
+/** One tracked pull request displayed in the Coding app rail and Pull Requests view. */
+export const GitHubTrackedPullRequest = obj({
+  key: str({ min: 1, max: 250 }),
+  repo: GitHubRepoFullName,
+  number: int({ min: 1 }),
+  title: str({ max: 500 }),
+  state: oneOf("open", "closed"),
+  draft: bool(),
+  merged: bool(),
+  htmlUrl: str({ max: 1000 }),
+  authorLogin: str({ max: 200 }),
+  headRef: str({ max: 200 }),
+  headSha: str({ max: 100 }),
+  baseRef: str({ max: 200 }),
+  labels: arr(GitHubLabel),
+  reviewState: GitHubPrReviewState,
+  ciState: oneOf("pending", "success", "failure", "unknown"),
+  checks: arr(GitHubCheckSummary),
+  updatedAt: int({ min: 0 }),
+});
+export type GitHubTrackedPullRequest = Static<typeof GitHubTrackedPullRequest>;
+
+/** Persisted live snapshot of tracked pull requests across your repositories. */
+export const GitHubPrBoardSummary = obj({
+  syncedAt: union([int({ min: 0 }), nul()]),
+  repos: arr(str()),
+  pullRequests: arr(GitHubTrackedPullRequest),
+});
+export type GitHubPrBoardSummary = Static<typeof GitHubPrBoardSummary>;
+
+/** Main Pull Requests dashboard view on `GitHubWebhookSource`, opened from the Coding app rail. */
+export const GitHubPullRequestsView = githubPlugin.view("pull-requests");
+
 /**
  * Global singleton `WebhookSource` for GitHub, seeded in Pi.
  * Inherits all `WebhookSource` management/vault/replay members, adds strongly-typed
- * native Chord `events` for modeled GitHub webhooks, and exposes server-authenticated
- * GitHub PR read/review methods backed by `igouss.secrets` (GitHub App or fallback token).
+ * native Chord `events` for modeled GitHub webhooks, maintains a live Pull Requests board
+ * for the Coding app, and exposes server-authenticated GitHub PR read/review methods
+ * backed by `igouss.secrets` (GitHub App or fallback token).
  */
 export const GitHubWebhookSource = githubPlugin.thing("webhooks", {
   implements: WebhookSource,
   version: 1,
   seed: { name: "GitHub", input: {} },
   input: obj({}),
+  state: {
+    pullRequests: GitHubPrBoardSummary,
+  },
   methods: {
     apiStatus: method(obj({}), GitHubApiAuthStatus),
+    syncPullRequests: method(
+      obj({ repos: opt(arr(GitHubRepoFullName)) }),
+      GitHubPrBoardSummary,
+    ),
+    getCommitChecks: method(
+      obj({ repo: GitHubRepoFullName, sha: str({ min: 1, max: 64 }) }),
+      GitHubCommitChecks,
+    ),
     getPullRequest: method(
       obj({ repo: GitHubRepoFullName, pullNumber: int({ min: 1 }) }),
       GitHubPullRequest,
@@ -573,7 +638,15 @@ export const GitHubWebhookSource = githubPlugin.thing("webhooks", {
     githubRead: {
       label: messages.message("tickGitHubRead"),
       for: "all",
-      gives: ["apiStatus", "getPullRequest", "listPullRequestFiles", "listPullRequestComments"],
+      gives: [
+        "pullRequests",
+        "apiStatus",
+        "syncPullRequests",
+        "getCommitChecks",
+        "getPullRequest",
+        "listPullRequestFiles",
+        "listPullRequestComments",
+      ],
       atLeast: viewer,
     },
     githubWrite: {

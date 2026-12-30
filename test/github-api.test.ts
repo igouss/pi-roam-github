@@ -282,4 +282,104 @@ describe("GitHubApiClient & RS256 App JWT", () => {
     assert.deepEqual(reviewEvents, ["REQUEST_CHANGES", "COMMENT"]);
     assert.equal(review.state, "COMMENTED");
   });
+
+  it("lists accessible repos, repository PRs, and combined commit checks (statuses + check runs)", async () => {
+    const store = new Map<string, string>([["system:github/token", "ghp_test_token"]]);
+    const secrets: SecretLookup<Context> = {
+      read: (ns, key) => Promise.resolve(store.get(`${ns}:${key}`) ?? null),
+    };
+
+    const mockFetch: typeof fetch = (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/user/repos") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify([
+              { full_name: "igouss/pi-roam-github" },
+              { full_name: "igouss/pi-roam-pr-arch-review" },
+            ]),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.pathname === "/repos/igouss/pi-roam-github/pulls") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify([
+              {
+                id: 10,
+                number: 3,
+                title: "Add PR view",
+                body: "",
+                state: "open",
+                draft: false,
+                merged_at: null,
+                html_url: "https://github.com/igouss/pi-roam-github/pull/3",
+                user: { login: "igouss" },
+                head: { ref: "feat/pr-view", sha: "sha111", label: "igouss:feat/pr-view" },
+                base: { ref: "main", sha: "sha000", label: "igouss:main" },
+                labels: [],
+              },
+            ]),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.pathname === "/repos/igouss/pi-roam-github/commits/sha111/status") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              statuses: [
+                {
+                  context: "pi-roam/architecture-review",
+                  state: "success",
+                  description: "Matches ARCHITECTURE.md",
+                  target_url: "https://github.com/igouss/pi-roam-github/pull/3#review-1",
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.pathname === "/repos/igouss/pi-roam-github/commits/sha111/check-runs") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              check_runs: [
+                {
+                  name: "CI / test",
+                  status: "in_progress",
+                  conclusion: null,
+                  html_url: "https://github.com/igouss/pi-roam-github/runs/99",
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("Not Found", { status: 404 }));
+    };
+
+    const client = new GitHubApiClient({ secrets, fetchFn: mockFetch });
+
+    const repos = await client.listAccessibleRepos(ctx, 20);
+    assert.deepEqual(repos, ["igouss/pi-roam-github", "igouss/pi-roam-pr-arch-review"]);
+
+    const prs = await client.listRepositoryPullRequests("igouss/pi-roam-github", ctx, {
+      state: "all",
+      limit: 10,
+    });
+    assert.equal(prs.length, 1);
+    assert.equal(prs[0]?.title, "Add PR view");
+
+    const checks = await client.getCommitChecks("igouss/pi-roam-github", "sha111", ctx);
+    assert.equal(checks.ciState, "pending");
+    assert.equal(checks.checks.length, 2);
+    assert.equal(checks.checks[0]?.name, "pi-roam/architecture-review");
+    assert.equal(checks.checks[0]?.status, "success");
+    assert.equal(checks.checks[1]?.name, "CI / test");
+    assert.equal(checks.checks[1]?.status, "pending");
+  });
 });

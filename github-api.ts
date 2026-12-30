@@ -6,6 +6,8 @@ import {
   type GitHubApiAuthStatus,
   GitHubAppIdSecret,
   GitHubAppSlugSecret,
+  type GitHubCheckSummary,
+  type GitHubCommitChecks,
   type GitHubCommitStatusResult,
   type GitHubCommitStatusState,
   type GitHubCreatedComment,
@@ -316,6 +318,134 @@ export class GitHubApiClient<TContext = Ctx<PiRoamPrincipal>> {
       );
     }
     return resp.json();
+  }
+
+  async listAccessibleRepos(ctx: TContext, limit = 50): Promise<string[]> {
+    const capped = Math.max(1, Math.min(100, Math.trunc(limit)));
+    const app = await this.#readAppCreds(ctx);
+    if (app !== null) {
+      const raw = objOf(
+        await this.#requestJson("GET", `/installation/repositories?per_page=${String(capped)}`, ctx),
+      );
+      const repos = Array.isArray(raw.repositories) ? raw.repositories : [];
+      return repos
+        .map((r) => strOf(objOf(r).full_name))
+        .filter((fullName) => REPO_RE.test(fullName));
+    }
+    const raw = await this.#requestJson(
+      "GET",
+      `/user/repos?sort=updated&direction=desc&per_page=${String(capped)}`,
+      ctx,
+    );
+    const repos = Array.isArray(raw) ? raw : [];
+    return repos
+      .map((r) => strOf(objOf(r).full_name))
+      .filter((fullName) => REPO_RE.test(fullName));
+  }
+
+  async listRepositoryPullRequests(
+    repo: string,
+    ctx: TContext,
+    options: { readonly state?: "open" | "closed" | "all"; readonly limit?: number } = {},
+  ): Promise<GitHubPullRequest[]> {
+    const [owner, name] = assertValidRepo(repo);
+    const state = options.state ?? "all";
+    const limit = Math.max(1, Math.min(50, Math.trunc(options.limit ?? 20)));
+    const raw = await this.#requestJson(
+      "GET",
+      `/repos/${owner}/${name}/pulls?state=${state}&sort=updated&direction=desc&per_page=${String(limit)}`,
+      ctx,
+    );
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    return raw.map((item) => {
+      const pr = objOf(item);
+      const normalized = normalizePullRequest(pr);
+      const merged = normalized.merged || typeof pr.merged_at === "string";
+      return merged === normalized.merged ? normalized : { ...normalized, merged };
+    });
+  }
+
+  async getCommitChecks(repo: string, sha: string, ctx: TContext): Promise<GitHubCommitChecks> {
+    const [owner, name] = assertValidRepo(repo);
+    const encodedSha = encodeURIComponent(sha);
+
+    const [statusResp, checksResp] = await Promise.all([
+      this.#fetchRaw("GET", `/repos/${owner}/${name}/commits/${encodedSha}/status`, ctx),
+      this.#fetchRaw("GET", `/repos/${owner}/${name}/commits/${encodedSha}/check-runs`, ctx),
+    ]);
+
+    const checks: GitHubCheckSummary[] = [];
+
+    if (statusResp.ok) {
+      const raw = objOf((await statusResp.json()) as unknown);
+      const statuses = Array.isArray(raw.statuses) ? raw.statuses : [];
+      for (const item of statuses) {
+        const s = objOf(item);
+        const stateStr = strOf(s.state);
+        const status: GitHubCheckSummary["status"] =
+          stateStr === "success"
+            ? "success"
+            : stateStr === "pending"
+              ? "pending"
+              : stateStr === "failure" || stateStr === "error"
+                ? "failure"
+                : "neutral";
+        checks.push({
+          name: strOf(s.context, "status"),
+          status,
+          description: strOf(s.description),
+          targetUrl: typeof s.target_url === "string" && s.target_url.length > 0 ? s.target_url : null,
+        });
+      }
+    }
+
+    if (checksResp.ok) {
+      const raw = objOf((await checksResp.json()) as unknown);
+      const runs = Array.isArray(raw.check_runs) ? raw.check_runs : [];
+      for (const item of runs) {
+        const r = objOf(item);
+        const runStatus = strOf(r.status);
+        const conclusion = strOf(r.conclusion);
+        let status: GitHubCheckSummary["status"] = "pending";
+        if (runStatus === "completed") {
+          if (conclusion === "success") {
+            status = "success";
+          } else if (
+            conclusion === "failure" ||
+            conclusion === "timed_out" ||
+            conclusion === "action_required" ||
+            conclusion === "cancelled"
+          ) {
+            status = "failure";
+          } else {
+            status = "neutral";
+          }
+        }
+        checks.push({
+          name: strOf(r.name, "check"),
+          status,
+          description: conclusion || runStatus || "pending",
+          targetUrl: typeof r.html_url === "string" && r.html_url.length > 0 ? r.html_url : null,
+        });
+      }
+    }
+
+    let ciState: GitHubCommitChecks["ciState"] = "unknown";
+    if (checks.length > 0) {
+      if (checks.some((c) => c.status === "failure")) {
+        ciState = "failure";
+      } else if (checks.some((c) => c.status === "pending")) {
+        ciState = "pending";
+      } else if (checks.some((c) => c.status === "success")) {
+        ciState = "success";
+      } else {
+        ciState = "unknown";
+      }
+    }
+
+    return { ciState, checks };
   }
 
   async getFileContent(

@@ -1,13 +1,16 @@
 import { agentTool, defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import { CloudSyncIcon, type ThingSettingsProps, thingPage } from "@earendil-works/pi-roam/v1/web";
+import { CodingRailSections } from "@earendil-works/pi-roam/v1/web/coding";
 import { thingMention } from "@earendil-works/pi-roam/v1/web/mentions";
 import { toolCard } from "@earendil-works/pi-roam/v1/web/transcript";
 import {
   WEBHOOK_SOURCE_SETTINGS_READ,
   WebhookSourceSettingsView,
 } from "igouss-webhooks/contract.web";
-import { GitHubWebhookSource } from "./contract.ts";
+import { GitHubPullRequestsView, GitHubWebhookSource } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { GitHubPullRequestsScreen } from "./pr-board-view.tsx";
+import { PULL_REQUESTS_SECTION } from "./pr-rail-section.tsx";
 
 function GitHubSourceSettings({
   held,
@@ -29,7 +32,15 @@ export default defineFacet((_host, self) => {
   thingPage(self, GitHubWebhookSource, {
     title: messages.message("webhooksTitle"),
     icon: CloudSyncIcon,
-    views: [],
+    views: [
+      {
+        id: GitHubPullRequestsView,
+        title: messages.message("pullRequestsTitle"),
+        area: "main",
+        component: GitHubPullRequestsScreen,
+        read: ["pullRequests"],
+      },
+    ],
     configuration: true,
     settings: { component: GitHubSourceSettings, read: WEBHOOK_SOURCE_SETTINGS_READ },
   });
@@ -85,5 +96,6 @@ export default defineFacet((_host, self) => {
       verb: messages.message("cardSubmitPrReview"),
     }),
   });
+  self.contribute(CodingRailSections, [PULL_REQUESTS_SECTION]);
   self.contribute(Translations, messages.translations);
 });
