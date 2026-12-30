@@ -223,15 +223,19 @@ export class GitHubApiClient<TContext = Ctx<PiRoamPrincipal>> {
     return { configured: false, mode: "none", appSlug: null };
   }
 
-  async #mintInstallationToken(creds: RawAppCreds): Promise<string> {
+  async #mintInstallationToken(
+    creds: RawAppCreds,
+    forceRefresh = false,
+  ): Promise<{ readonly token: string; readonly fromCache: boolean }> {
     const cacheKey = `${creds.appId}:${creds.installationId}`;
     const now = Date.now();
     if (
+      !forceRefresh &&
       this.#cached !== null &&
       this.#cached.cacheKey === cacheKey &&
       this.#cached.expiresAtMs - TOKEN_REFRESH_SKEW_MS > now
     ) {
-      return this.#cached.token;
+      return { token: this.#cached.token, fromCache: true };
     }
     const jwt = signGitHubAppJwt(creds.appId, creds.privateKey);
     const url = `${this.#apiBase}/app/installations/${encodeURIComponent(creds.installationId)}/access_tokens`;
@@ -241,7 +245,7 @@ export class GitHubApiClient<TContext = Ctx<PiRoamPrincipal>> {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${jwt}`,
         "x-github-api-version": "2022-11-28",
-        "user-agent": "igouss-github-pi-roam/0.4.0",
+        "user-agent": "igouss-github-pi-roam/0.6.1",
       },
     });
     if (!resp.ok) {
@@ -262,17 +266,20 @@ export class GitHubApiClient<TContext = Ctx<PiRoamPrincipal>> {
     const parsedExpiry = Date.parse(strOf(body.expires_at));
     const expiresAtMs = Number.isFinite(parsedExpiry) ? parsedExpiry : now + 50 * 60 * 1000;
     this.#cached = { cacheKey, token, expiresAtMs };
-    return token;
+    return { token, fromCache: false };
   }
 
-  async #resolveBearerToken(ctx: TContext): Promise<string> {
+  async #resolveBearerToken(
+    ctx: TContext,
+    forceRefresh = false,
+  ): Promise<{ readonly token: string; readonly fromCache: boolean }> {
     const app = await this.#readAppCreds(ctx);
     if (app !== null) {
-      return this.#mintInstallationToken(app);
+      return this.#mintInstallationToken(app, forceRefresh);
     }
     const token = await this.#readFallbackToken(ctx);
     if (token !== null) {
-      return token;
+      return { token, fromCache: false };
     }
     throw new PluginError(
       githubPlugin.id("github-not-configured"),
@@ -286,21 +293,32 @@ export class GitHubApiClient<TContext = Ctx<PiRoamPrincipal>> {
     ctx: TContext,
     options: { readonly accept?: string; readonly body?: Record<string, unknown> } = {},
   ): Promise<Response> {
-    const token = await this.#resolveBearerToken(ctx);
-    const headers: Record<string, string> = {
-      accept: options.accept ?? "application/vnd.github+json",
-      authorization: `Bearer ${token}`,
-      "x-github-api-version": "2022-11-28",
-      "user-agent": "igouss-github-pi-roam/0.4.0",
+    const send = (token: string) => {
+      const headers: Record<string, string> = {
+        accept: options.accept ?? "application/vnd.github+json",
+        authorization: `Bearer ${token}`,
+        "x-github-api-version": "2022-11-28",
+        "user-agent": "igouss-github-pi-roam/0.6.1",
+      };
+      if (options.body !== undefined) {
+        headers["content-type"] = "application/json";
+      }
+      return this.#fetch(`${this.#apiBase}${path}`, {
+        method,
+        headers,
+        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+      });
     };
-    if (options.body !== undefined) {
-      headers["content-type"] = "application/json";
+
+    const resolved = await this.#resolveBearerToken(ctx);
+    const resp = await send(resolved.token);
+    if ((resp.status === 401 || resp.status === 403) && resolved.fromCache) {
+      await resp.body?.cancel().catch(() => undefined);
+      this.#cached = null;
+      const refreshed = await this.#resolveBearerToken(ctx, true);
+      return send(refreshed.token);
     }
-    return this.#fetch(`${this.#apiBase}${path}`, {
-      method,
-      headers,
-      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-    });
+    return resp;
   }
 
   async #requestJson(

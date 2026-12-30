@@ -382,4 +382,97 @@ describe("GitHubApiClient & RS256 App JWT", () => {
     assert.equal(checks.checks[1]?.name, "CI / test");
     assert.equal(checks.checks[1]?.status, "pending");
   });
+
+  it("refreshes a cached installation token once on HTTP 403 so permission upgrades take effect without restart", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs1", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    });
+
+    const store = new Map<string, string>([
+      ["system:github/app-id", "6462006"],
+      ["system:github/installation-id", "199312118"],
+      ["system:github/private-key", privateKey],
+    ]);
+    const secrets: SecretLookup<Context> = {
+      read: (ns, key) => Promise.resolve(store.get(`${ns}:${key}`) ?? null),
+    };
+
+    let mintCount = 0;
+    let statusAttempts = 0;
+    const mockFetch: typeof fetch = (input, init) => {
+      const url = new URL(String(input));
+      const auth = new Headers(init?.headers).get("authorization") ?? "";
+      if (url.pathname === "/app/installations/199312118/access_tokens") {
+        mintCount += 1;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              token: `ghs_tok_${String(mintCount)}`,
+              expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+            }),
+            { status: 201 },
+          ),
+        );
+      }
+      if (url.pathname === "/repos/igouss/demo/pulls/1") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: 1, number: 1, title: "Warm cache", state: "open" }), {
+            status: 200,
+          }),
+        );
+      }
+      if (url.pathname === "/repos/igouss/demo/statuses/abc123") {
+        statusAttempts += 1;
+        if (auth === "Bearer ghs_tok_1") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ message: "Resource not accessible by integration" }), {
+              status: 403,
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 42,
+              state: "success",
+              context: "pi-roam/arch",
+              description: "ok",
+              target_url: null,
+            }),
+            { status: 201 },
+          ),
+        );
+      }
+      if (url.pathname === "/repos/igouss/demo/statuses/still403") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ message: "Still forbidden" }), { status: 403 }),
+        );
+      }
+      return Promise.resolve(new Response("Not Found", { status: 404 }));
+    };
+
+    const client = new GitHubApiClient({ secrets, fetchFn: mockFetch });
+    await client.getPullRequest("igouss/demo", 1, ctx);
+    assert.equal(mintCount, 1);
+
+    const res = await client.setCommitStatus(
+      { repo: "igouss/demo", sha: "abc123", state: "success", context: "pi-roam/arch", description: "ok" },
+      ctx,
+    );
+    assert.equal(res.state, "success");
+    assert.equal(mintCount, 2);
+    assert.equal(statusAttempts, 2);
+
+    await assert.rejects(
+      () =>
+        client.setCommitStatus(
+          { repo: "igouss/demo", sha: "still403", state: "success", context: "pi-roam/arch", description: "ok" },
+          ctx,
+        ),
+      /HTTP 403/,
+    );
+    assert.equal(mintCount, 3);
+  });
 });
